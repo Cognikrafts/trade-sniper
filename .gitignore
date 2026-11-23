@@ -1,0 +1,28 @@
+# secrets - never commit
+*.tfvars
+!terraform.tfvars.example
+*deploy_key*
+.env
+*.env
+config.yaml
+
+# terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+infra/.build/
+
+# runtime data
+data/
+*.sqlite
+*.db
+pit*.csv
+
+# python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc

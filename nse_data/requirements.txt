@@ -1,0 +1,6 @@
+requests>=2.31
+lxml>=5.0
+pandas>=2.0
+PyYAML>=6.0
+jugaad-xbrl>=0.5  # optional cross-check parser
+pytest>=8.0

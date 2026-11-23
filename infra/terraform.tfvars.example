@@ -1,0 +1,92 @@
+# =============================================================================
+# Copy to terraform.tfvars and edit.   copy terraform.tfvars.example terraform.tfvars
+# terraform.tfvars is git-ignored. NO secrets here: the Telegram bot token,
+# OpenAlgo API key and GitHub deploy key go into Secret Manager (see outputs).
+# =============================================================================
+
+# ---- project ----------------------------------------------------------------
+project_id  = "trade-sniper"
+region      = "asia-south1"   # Mumbai
+zone        = "asia-south1-a"
+name_prefix = "trade-sniper"
+timezone    = "Asia/Kolkata"
+labels      = { owner = "me", env = "prod" }
+
+# ---- VM ---------------------------------------------------------------------
+machine_type        = "e2-medium"     # 2 vCPU / 4 GB: OpenAlgo + nse_data + agent_trader
+boot_disk_type      = "pd-standard"   # cheapest; pd-balanced is faster
+boot_disk_size_gb   = 30
+swap_size_gb        = 2
+deletion_protection = true            # set false before `terraform destroy`
+
+# ---- access -----------------------------------------------------------------
+# SSH only through IAP. Project Owners can SSH already; add others here.
+ssh_members             = []          # e.g. ["user:me@gmail.com"]
+extra_ssh_source_ranges = []          # leave empty
+
+# ---- OpenAlgo ---------------------------------------------------------------
+openalgo_ref           = "openalgo-sdk-2-3-0-pocketful"   # v2.0.3.5 (2026-11-20)
+openalgo_valid_brokers = "zerodha"
+auto_install_openalgo  = false        # manual mode: run install-openalgo.sh over SSH
+kite_redirect_url      = "http://127.0.0.1:5000/zerodha/callback"
+
+# ---- trade_sniper code (nse_data + agent_trader) ------------------------------
+trade_sniper_repo         = ""        # e.g. "git@github.com:you/trade_sniper.git"
+trade_sniper_ref          = "main"
+auto_install_trade_sniper = false     # true = install on boot once the deploy key secret is set
+
+nse_data_tick_interval_min = 5
+nse_data_refdata_times     = ["08:05", "08:12", "08:20", "08:27"]  # retries; before agent_trader PLAN (08:30)
+nse_data_memory_max        = "1G"
+
+# ---- watchlist bucket -------------------------------------------------------
+watchlist_bucket_name    = ""         # "" = "trade-sniper-watchlist"; if taken: "trade-sniper-watchlist-<project number>"
+watchlist_retention_days = 365
+
+# ---- Claude (Vertex AI) -----------------------------------------------------
+vertex_ai_enabled = true
+
+# ---- schedule (IST) ---------------------------------------------------------
+schedule_enabled    = true
+schedule_start_cron = "0 8 * * 1-5"    # 08:00 Mon-Fri
+schedule_stop_cron  = "30 17 * * 1-5"  # 17:30 Mon-Fri (agent_trader CLOSE 16:00-17:00)
+schedule_stop_time  = "17:30"          # keep in sync with schedule_stop_cron (message label only)
+schedule_start_time = "08:00"          # keep in sync with schedule_start_cron
+trade_summary_time  = "15:31"
+login_check_times   = ["08:20", "08:40", "09:05"]   # Kite login before PLAN at 08:30 (last = final warning)
+holiday_window_start = "07:45"
+holiday_window_end   = "08:45"
+
+# NSE trading holidays (weekdays only matter). VM notifies + powers off.
+# Also written to nse_data's holidays.csv. Update every year from the NSE circular.
+nse_holidays = [
+  "2026-12-25",
+]
+
+# ---- backups ----------------------------------------------------------------
+snapshot_enabled        = true
+snapshot_start_time_utc = "12:30"     # 18:00 IST, after the 17:30 stop
+snapshot_retention_days = 14
+
+# ---- notifications ----------------------------------------------------------
+telegram_chat_id     = "123456789"
+morning_check_cron       = "10 9 * * 1-5"   # alert if VM not running / confirm holiday shutdown
+evening_check_cron       = "40 17 * * 1-5"  # "VM stopped successfully" or alert
+billing_summary_weekday  = "Fri"            # weekly billing = separate message after the evening check
+confirm_success_messages = true             # false = alerts only
+
+# ---- Telegram control: /start /start force /stop /autostop /status ----------
+telegram_allowed_user_ids = []            # e.g. ["123456789"]; empty = anyone in telegram_chat_id
+start_window_open         = "08:00"       # /start allowed 08:00-market_close on trading days
+market_open_time          = "09:15"       # /autostop window start
+market_close_time         = "15:30"       # /autostop window end
+autostop_warn_minutes     = 5             # warning before any auto-stop
+force_autostop_hours      = 2             # /start force: maintenance session auto-stop
+force_max_hours           = 6             # '+1 h' up to this many hours after the start
+vm_hourly_inr             = 3.9           # only for cost hints in messages (e2-medium + IP + disk)
+
+# Budget used only as a cost data feed (no alert emails).
+billing_enabled         = true
+billing_account_id      = "XXXXXX-XXXXXX-XXXXXX"
+budget_reference_amount = 1500          # shown as "of ₹1,500" in the summary
+budget_currency         = "INR"
