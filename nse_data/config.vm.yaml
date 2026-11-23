@@ -1,0 +1,45 @@
+# nse_data on the trade-sniper VM. Installed once to /etc/trade-sniper/nse_data.yaml by
+# infra/scripts/install-trade-sniper.sh (edit it there; a re-install keeps your edits).
+# No secrets here: the Telegram token comes from /run/trade-sniper/nse_data.env
+# (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID, written from Secret Manager at every boot).
+
+db_path: /var/lib/nse_data/pipeline.db
+raw_dir: /var/lib/nse_data/raw
+log_file: /var/lib/nse_data/logs/pipeline.log
+lock_file: /var/lib/nse_data/tick.lock
+holidays_file: /etc/trade-sniper/holidays.csv     # written from terraform nse_holidays
+use_jugaad: false
+
+telegram:
+  enabled: true              # active only when the token is present in the environment
+  min_level: WARN            # alerts (REFDATA_INCOMPLETE, SOURCE_FAILED, ...) go to the VM's Telegram chat
+
+# Scoring / ranking are for offline analysis only - not run on the VM.
+scores:
+  enabled: false
+fundamentals:
+  enabled: false
+rank:
+  enabled: false
+  prices_dir: ""
+
+http:
+  min_delay_s: 1.5           # polite: NSE throttles aggressive clients
+  jitter_s: 0.8
+  max_retries: 4
+  timeout_s: 20
+  circuit_fail_threshold: 5
+  circuit_cooldown_s: 600
+
+# The VM runs 08:00-17:30 Mon-Fri (results filed in the evening are picked up the next
+# morning: they are only usable from the next market open anyway).
+polling:
+  meeting_day_start: "08:05"
+  meeting_day_end: "17:25"
+  baseline_sweep_times: ["08:05", "17:15"]
+
+refdata:
+  out_dir: /var/lib/nse_data/refdata
+  manual_dir: /var/lib/nse_data/refdata/manual
+  lock_file: /var/lib/nse_data/refdata.lock
+  keep_days: 30

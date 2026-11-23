@@ -1,0 +1,5 @@
+# Runtime dependencies on the VM (no test tools, no optional jugaad-xbrl).
+requests>=2.31
+lxml>=5.0
+pandas>=2.0
+PyYAML>=6.0

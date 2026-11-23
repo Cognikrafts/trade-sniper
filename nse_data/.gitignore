@@ -1,0 +1,10 @@
+# secrets (Telegram bot token, webhook URLs) live here - never commit
+config.yaml
+.env
+# runtime data
+data/
+pit*.csv
+# python
+.venv/
+__pycache__/
+.pytest_cache/
