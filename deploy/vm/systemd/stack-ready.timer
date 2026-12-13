@@ -1,0 +1,9 @@
+[Unit]
+Description=Pre-market ready report (time overridden by Terraform: timer.d/schedule.conf)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:05:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

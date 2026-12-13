@@ -1,0 +1,70 @@
+# global.yaml - steps/global_indices.py (world indices) and steps/macro_regime.py (daily market regime score M).
+#
+# Source: the JSON feed behind https://www.moneycontrol.com/markets/global-indices/ (plain HTTP, no browser).
+# The feed carries day, week, month ... % changes, so the 5-day view needs no stored history.
+
+root: "market_data"
+
+source:
+  url: "https://priceapi.moneycontrol.com/technicalCompanyData/globalMarket/getGlobalIndicesListingData?view=overview&deviceType=W"
+  referer: "https://www.moneycontrol.com/markets/global-indices/"
+  timeout_s: 30
+  attempts: 3
+  retry_wait_s: 10
+
+# Indices kept, matched by the feed's symbol. key = the short name used everywhere else (sector map, history).
+# weight = share in the global sub-score of the regime. Timing at the 19:00 IST run: Asia = today's close,
+# US = last night's close (the feed shows state OPEN only if the run is later than 20:00 IST), Europe = intraday.
+indices:
+  dow:          {symbol: "INDU:IND", region: US,     weight: 0.10}
+  sp500:        {symbol: "SPX:IND",  region: US,     weight: 0.20}
+  nasdaq:       {symbol: "CCMP:IND", region: US,     weight: 0.15}
+  ftse:         {symbol: "gb;FTSE",  region: Europe, weight: 0.0}
+  cac:          {symbol: "fr;CAC",   region: Europe, weight: 0.0}
+  dax:          {symbol: "de;qx",    region: Europe, weight: 0.0}
+  gift_nifty:   {symbol: "in;gsx",   region: India,  weight: 0.0}   # stored; tells you tomorrow's open, not used in M
+  nikkei:       {symbol: "JP;N225",  region: Asia,   weight: 0.10}
+  hang_seng:    {symbol: "cn;hsi",   region: Asia,   weight: 0.10}
+  shanghai:     {symbol: "cn;shi",   region: Asia,   weight: 0.05}
+  kospi:        {symbol: "kr;KSPI",  region: Asia,   weight: 0.08}
+  taiwan:       {symbol: "tw;IXTA",  region: Asia,   weight: 0.07}
+  straits:      {symbol: "sg;STII",  region: Asia,   weight: 0.05}
+  jakarta:      {symbol: "id;JSC",   region: Asia,   weight: 0.05}
+  set:          {symbol: "th;SETI",  region: Asia,   weight: 0.05}
+
+# --------------------------------------------------------------------------------------------------------------------
+# Market regime (macro_regime.py). Every sub-score is 0-100, 50 = neutral.
+# --------------------------------------------------------------------------------------------------------------------
+regime:
+  # M = weighted sub-scores; a missing sub-score counts as neutral 50 (so one input alone cannot push M to an extreme)
+  weights: {breadth: 0.45, flows: 0.30, global: 0.25}
+  risk_on_at: 60                 # M >= this -> risk_on
+  risk_off_at: 40                # M <= this -> risk_off
+  persist_sessions: 2            # the effective regime switches only after this many sessions with the same raw label
+  force: null                    # null | risk_on | neutral | risk_off  (testing only: overrides the effective regime)
+
+  global:
+    # score = 50 + 50 * clip(change / full_scale, -1, 1), per horizon; then day/week blended
+    day_full_scale_pct: 2.0
+    week_full_scale_pct: 4.0
+    blend: {day: 0.4, week: 0.6}
+
+  flows:
+    # FII and DII net cash buying (Rs crore). With >= zscore_min_sessions of history: z-score of the sum against
+    # rolling sums of the last zscore_lookback sessions, score = 50 + 50 * clip(z / 2, -1, 1).
+    # Before that: score = 50 + 50 * clip(sum / full_scale_cr, -1, 1).
+    min_sessions: 3              # fewer sessions of history -> flows sub-score missing (neutral)
+    zscore_min_sessions: 20
+    zscore_lookback: 60
+    parts:                       # (what, window in sessions, weight, full_scale_cr before z-scores are possible)
+      fii_5d:  {who: FII, window: 5,  weight: 0.40, full_scale_cr: 15000}
+      fii_20d: {who: FII, window: 20, weight: 0.25, full_scale_cr: 40000}
+      dii_5d:  {who: DII, window: 5,  weight: 0.20, full_scale_cr: 15000}
+      combined_5d: {who: BOTH, window: 5, weight: 0.15, full_scale_cr: 15000}
+
+  breadth:
+    # from history_metrics.py market_regime.csv (last row on or before the run date)
+    pct_above_200dma: {weight: 0.30, lo: 20, hi: 80}      # linear lo -> 0, hi -> 100
+    pct_above_50dma:  {weight: 0.25, lo: 20, hi: 80}
+    adv_dec_ratio_10d: {weight: 0.20, lo: 0.6, hi: 1.6}
+    ew_vs_50d_pct:    {weight: 0.25, lo: -6, hi: 6}       # equal-weight index vs its 50-session average, %

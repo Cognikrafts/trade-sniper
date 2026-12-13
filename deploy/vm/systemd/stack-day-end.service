@@ -1,0 +1,9 @@
+[Unit]
+Description=Day end: wait for the ledger, back up, push to GCS, power off
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/stack/vm/scripts/day-end.sh
+TimeoutStartSec=3h

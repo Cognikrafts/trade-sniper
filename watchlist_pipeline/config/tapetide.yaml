@@ -1,0 +1,267 @@
+# tapetide.yaml - every Tapetide API setting for the pipeline, in one place.
+#
+#   api:          connection settings shared by every Tapetide step (merged into each step's `tapetide:` block)
+#   budget:       shared monthly call budget
+#   fundamentals: settings for steps/fundamentals_fetch.py   (was config.yaml)
+#   technical:    settings for steps/technical_fetch.py      (was technical_config.yaml)
+#
+# The pipeline renders one plain config per step from this file at run time (see pipeline/settings.py),
+# so the step scripts are unchanged. "{date}" in any value is replaced by the run date.
+# The token itself NEVER goes here: only the NAME of the environment variable / secret.
+
+api:
+  base_url: "https://api.tapetide.com/v1"
+  token_env: "TAPETIDE_TOKEN"
+  requests_per_minute: 50          # burst cap is 60/min
+  timeout_s: 30
+  max_retries: 3
+
+# Monthly call budget. fundamentals_fetch reads the real monthly figure from /me/usage and stops before it runs out
+# (cache hits are free). monthly_limit is used ONLY if /me/usage reports no monthly number: then the script
+# counts its own calls in raw_dir/usage_month.json. Dashboard: 2,500/day and 50,000/month.
+budget:
+  monthly_limit: 50000
+  reserve: 500
+
+# =====================================================================================================================
+# fundamentals_fetch.py
+# Tuned from the real RELIANCE --discover output. Annual-section row names are still guesses
+# (Screener-style names); run  python steps/fundamentals_fetch.py --discover RELIANCE  to confirm.
+# =====================================================================================================================
+fundamentals:
+  input:
+    universe_csv: "market_data/{date}/universe.csv"
+    symbol_column: "symbol"
+    price_column: "close"            # price used for our own P/E and P/B (falls back to the API quote price)
+
+  output:
+    csv: "market_data/{date}/fundamentals.csv"
+    raw_dir: "market_data/raw/tapetide"   # raw JSON cache: re-runs and resumed runs cost no quota
+    cache: true
+
+  # One API call per section per symbol (+1 quote, +1 shareholding).
+  # => calls per symbol = 2 + number of sections here. With 2,500 calls/day and 7 calls/symbol
+  #    you can fetch about 350 new symbols per day; the script stops cleanly and resumes next day.
+  financial_sections: [quarterly, profit_loss, balance_sheet, cash_flow, ratios]
+
+  # Reliance's quarterly sales (~3.3 lakh crore) look consolidated, but confirm on a stock whose
+  # standalone and consolidated numbers differ, then set this to "consolidated" or "standalone".
+  declared_basis: "unverified"
+
+  # Quote market cap is in Rs crore (Reliance = 18.7 lakh crore), same unit as the statements.
+  market_cap_to_crore: 1.0
+
+  # EV/EBITDA, D/E, ROCE, interest cover, PEG and one-off checks are blanked for these.
+  # The RELIANCE quote has no sector field, so this regex is tested against name + sector + industry.
+  # It is a name-based heuristic: check is_financial in the output and add/remove words if needed.
+  financial_sector_regex: "bank|financ|insurance|nbfc|lending|broking|credit|microfin|securities"
+
+  # A stock is flagged one_off_flag when implied exceptional items (TTM) exceed this share of TTM profit.
+  one_off_threshold: 0.10
+
+  # ---------------------------------------------------------------------------------------------
+  # Row-name patterns (regex, case-insensitive, first match wins). Names confirmed from the API are marked [ok].
+  # ---------------------------------------------------------------------------------------------
+  rows:
+    quarterly:                                   # [ok] all of these matched on RELIANCE
+      revenue:          ["^sales", "^(net )?revenue"]
+      operating_profit: ["^operating profit"]
+      opm_pct:          ["^opm"]
+      other_income:     ["^other income"]
+      interest:         ["^interest"]
+      depreciation:     ["^depreciation"]
+      pbt:              ["^profit before tax"]
+      net_profit:       ["^net profit"]
+      eps:              ["^eps"]
+    profit_loss:                                 # annual - to confirm
+      revenue:          ["^sales", "^(net )?revenue"]
+      net_profit:       ["^net profit"]
+      eps:              ["^eps"]
+    balance_sheet:                               # annual - to confirm
+      equity_capital:   ["^equity capital", "share capital"]
+      reserves:         ["^reserves"]
+      borrowings:       ["^borrowings", "total debt"]
+      cash:             ["^cash( and| &)? ?(bank|equivalents)?$", "^cash"]   # Screener-style sheets often have no cash row
+    cash_flow:                                   # annual - to confirm
+      cfo:              ["operating activit"]
+    ratios:                                      # annual - to confirm
+      roce_reported:    ["^roce"]
+    shareholding:                                # [ok]
+      promoter:         ["^promoter"]
+      fii:              ["^fii"]
+      dii:              ["^dii"]
+      # pledge: not provided by Tapetide (no such row). Use NSE shareholding-pattern filings later.
+
+  # Keys looked up in the /quote response (first present wins). [ok] confirmed on RELIANCE.
+  quote_fields:
+    price:       ["price", "ltp", "last_price"]
+    market_cap:  ["market_cap"]
+    pe_ttm:      ["pe_ttm"]
+    pb:          ["pb"]
+    high_52w:    ["high_52w"]
+    low_52w:     ["low_52w"]
+    name:        ["name"]
+    sector:      ["sector"]       # not in the RELIANCE quote -> sector will come from universe.csv / stay blank
+    industry:    ["industry"]
+    isin:        ["isin"]
+
+
+  # ---------------------------------------------------------------------------------------------
+  # EXTRA DATASETS (the MCP tools get_forecasts, get_earnings_call_summary, get_stock_events,
+  # get_screener_ratios, reached through the REST API with the same token and quota).
+  # Each enabled dataset costs 1 call per symbol (re-bought only after ttl_days).
+  # PATHS BELOW ARE UNCONFIRMED. Run:  python fundamentals_fetch.py --discover-extras RELIANCE
+  # A failed (404) call is refunded; fix the path from the API reference and run again.
+  # Field lists are "first match wins" candidates; blank outputs mean none matched -> send me the discover output.
+  # ---------------------------------------------------------------------------------------------
+  extras:
+    enabled: true
+    # Spend extras only on the best stocks: top N rows of this ranking csv. Set scope_top_n: null for the whole universe.
+    scope_csv: "market_data/{date}/fundamental_ranking.csv"
+    scope_top_n: 100
+
+    forecasts:                       # get_forecasts: estimates vs actuals, analyst bands
+      enabled: true
+      path: "/stocks/{symbol}/forecasts"
+      params: {}
+      ttl_days: 7
+      annual_values: ["annual", "fy", "year", "yearly"]
+      analyst_count_keys: ["analyst_count", "num_analysts", "n_analysts"]
+      target_keys: ["target_price", "price_target", "target_mean", "price_estimate_mean"]
+      fields:
+        period:     ["period", "fiscal_period", "fiscal_year", "quarter", "date"]
+        freq:       ["period_type", "frequency", "type", "freq"]
+        eps_est:    ["eps_estimate", "eps_est", "eps_mean", "eps_avg", "estimate_eps"]
+        eps_actual: ["eps_actual", "actual_eps", "eps"]
+        eps_high:   ["eps_high", "eps_estimate_high"]
+        eps_low:    ["eps_low", "eps_estimate_low"]
+        rev_est:    ["revenue_estimate", "revenue_est", "revenue_mean", "sales_estimate"]
+        rev_actual: ["revenue_actual", "actual_revenue", "revenue"]
+
+    earnings_call:                   # get_earnings_call_summary: latest call (limit default 2, max 5)
+      enabled: true
+      path: "/stocks/{symbol}/earnings-calls"      # confirmed from the API reference index
+      params: {limit: 1}
+      ttl_days: 30
+      max_chars: 500
+      risk_words: ["risk", "headwind", "pressure", "slowdown", "weak", "decline", "delay", "uncertain"]
+      fields:
+        period:     ["period", "quarter", "fiscal_period", "call_date", "date"]
+        highlights: ["highlights", "key_highlights", "summary"]
+        risks:      ["risks", "key_risks", "concerns"]
+        guidance:   ["guidance", "outlook"]
+
+    events:                          # get_stock_events: news, corporate actions, filings, results dates, board meetings
+      enabled: true
+      path: "/stocks/{symbol}/events"
+      params: {}
+      ttl_days: 1
+      result_words: ["result", "earning"]
+      board_words: ["board"]
+      action_words: ["dividend", "split", "bonus", "buyback", "rights"]
+      fields:
+        date:      ["date", "event_date", "published_at", "announced_at"]
+        type:      ["type", "event_type", "category"]
+        sentiment: ["sentiment", "sentiment_label"]
+        title:     ["title", "headline", "summary", "description"]
+
+    screener_ratios:                 # get_screener_ratios: the ratio set screen_stocks filters on
+      enabled: true
+      path: "/stocks/{symbol}/fundamentals"                # point-in-time ratio set (seen in docs; confirm)
+      params: {}
+      ttl_days: 7
+      keys:                          # headline ratios -> sr_<name>; matched on the ratio NAME (screener-style names).
+                                     # The FULL set (about 50 ratios per stock) goes to fundamentals_screener_full.csv
+        roe:               ["return_on_equity", "roe"]
+        roce:              ["return_on_capital_employed", "roce"]
+        debt_equity:       ["debt_to_equity"]
+        pe:                ["price_to_earning", "pe"]
+        pb:                ["price_to_book_value", "pb"]
+        ev_ebitda:         ["ev_ebitda", "ev_to_ebitda"]
+        dividend_yield:    ["dividend_yield"]
+        sales_growth_3y:   ["sales_growth_3years"]
+        profit_growth_3y:  ["profit_growth_3years"]
+        piotroski:         ["piotroski_score"]
+        altman_z:          ["altman_z_score"]
+        pledged_pct:       ["pledged_percentage"]
+        current_ratio:     ["current_ratio"]
+        promoter_holding:  ["promoter_holding"]
+
+# =====================================================================================================================
+# technical_fetch.py - everything that decides a technical score. Change a number, rerun, compare.
+# =====================================================================================================================
+technical:
+  tapetide:                          # endpoint settings only; connection settings come from api: above
+    price_path: "/stocks/{symbol}/price"   # documented: GET /v1/stocks/{symbol}/price?days=N  (N = calendar days, max 2000)
+    price_days: 450                    # ~310 trading sessions: enough for the 200-day average, its slope and the 52-week range
+    # OPTIONAL: if --discover finds a native technicals endpoint, put its path here (e.g. "/stocks/{symbol}/technicals").
+    # Its numeric fields are then saved as tt_<name> columns beside our own indicators for cross-checking.
+    technicals_path: null
+
+  input:
+    top_n: null                        # null = ALL fundamentally ranked stocks (1 API call each, cached); or e.g. 200 for the best 200
+
+  # The price response layout is not published, so columns are found by name. First match wins (case-insensitive).
+  price_fields:
+    date: [date, trade_date, timestamp, time, t, d]
+    open: [open, o]
+    high: [high, h]
+    low: [low, l]
+    close: [close, c, adj_close, adjusted_close, price]
+    volume: [volume, vol, v, traded_qty]
+    delivery_pct: [delivery_pct, delivery_percent, delivery_percentage, deliv_pct, delivery]
+
+  # ---- indicator parameters -------------------------------------------------------------------------------------------
+  indicators:
+    sma: [20, 50, 200]
+    rsi_period: 14
+    macd: [12, 26, 9]
+    bollinger: [20, 2.0]
+    atr_period: 14
+    adx_period: 14
+    min_bars: 200                      # fewer bars than this -> long-term indicators are blank and 'short_history' is flagged
+    sessions_52w: 252
+    jump_threshold: 0.35               # a one-day move bigger than this suggests an unadjusted split/bonus
+    stale_days: 5                      # last bar older than the newest stock's last bar by more than this -> 'stale_data'
+
+  # ---- scoring (each sub-score is 0-100, higher = more technically attractive) -----------------------------------------
+  weights:                             # re-normalised over the sub-scores that have data
+    trend: 0.35
+    momentum: 0.30
+    volume: 0.15
+    risk: 0.20
+    relative_strength: 0               # hm_rs_rating from history_metrics.py (0-100 vs every NSE stock). 0 = shown, not scored
+  history_metrics:
+    csv: "market_data/{date}/history_metrics.csv"
+  volume_distribution_factor: 0.6      # volume score x this when volume is rising (20d/60d > 1.2) while the 1-month return is negative
+  min_subscores: 2                     # a stock needs at least this many sub-scores to get a technical score
+
+  trend_points:                        # points are earned by the rules below; score = points earned / points available x 100
+    above_sma200: 25
+    above_sma50: 20
+    sma50_above_sma200: 20
+    sma50_rising: 15                   # 50-day average higher than 20 sessions ago
+    adx_trend: 10                      # ADX >= adx_min and +DI above -DI
+    near_52w_high: 10                  # within near_high_pct of the 52-week high
+  adx_min: 20
+  near_high_pct: 10
+  min_trend_coverage: 0.5              # share of trend points that must be computable
+
+  momentum_weights: {rsi: 1.0, macd: 1.0, returns: 1.0}
+  # piecewise-linear tables: [value, score] pairs, scores are clamped outside the ends
+  rsi_score: [[0, 30], [30, 40], [50, 60], [65, 100], [75, 70], [100, 35]]       # healthy = 50-70; overbought/oversold score lower
+  returns_score: [[-50, 0], [0, 50], [50, 100]]                                  # score for the average of 3-month and 6-month % return
+  atr_pct_score: [[0, 100], [1.5, 100], [3, 70], [5, 40], [8, 10], [100, 5]]     # calmer = higher
+  bb_pctb_score: [[-0.5, 20], [0, 40], [0.2, 100], [0.9, 100], [1.0, 70], [1.5, 40]]   # %B: 0 = lower band, 1 = upper band
+  vol_ratio_score: [[0, 10], [0.6, 20], [0.8, 40], [1.0, 70], [1.2, 100], [5, 100]]    # 20-day average volume / 60-day average
+  delivery_score: [[0, 10], [25, 20], [40, 60], [55, 100], [100, 100]]                 # average delivery % of the last 20 sessions
+
+  # ---- labels and signals ---------------------------------------------------------------------------------------------
+  signals:
+    overbought_rsi: 75
+    oversold_rsi: 30
+    near_high_pct: 3                   # 'near_52w_high' within this % of the high
+    near_low_pct: 5
+    volume_surge_x: 2.0                # latest volume vs 20-day average
+    cross_lookback: 20                 # a golden/death cross counts as 'recent' within this many sessions
+    macd_cross_lookback: 5

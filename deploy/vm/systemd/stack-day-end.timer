@@ -1,0 +1,9 @@
+[Unit]
+Description=Day-end power-off (time overridden by Terraform: timer.d/schedule.conf)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 15:50:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

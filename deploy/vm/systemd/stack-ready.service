@@ -1,0 +1,8 @@
+[Unit]
+Description=Pre-market ready report to Telegram (pipeline, logins, Analyzer mode, containers)
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/stack/vm/scripts/ready-check.sh
+TimeoutStartSec=5min

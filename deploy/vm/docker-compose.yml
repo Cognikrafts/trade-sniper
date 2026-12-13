@@ -1,0 +1,128 @@
+# One compose project for the paper-trading VM. Lives in /opt/stack/vm; the startup script
+# writes tradelog.env / openalgo.env / watchlist.env next to it from Secret Manager, and
+# links tradelog.env as .env (compose reads it for ${...} below). Run it with:  stack ps | stack logs -f backend
+# Data (all on the data disk): /srv/data/tradelog/*, /srv/data/openalgo, /srv/data/watchlist
+name: stack
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: Asia/Kolkata
+    volumes:
+      - /srv/data/tradelog/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  backend:
+    build: /opt/stack/tradelog/backend
+    restart: unless-stopped
+    env_file: tradelog.env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      UPLOAD_DIR: /data/uploads
+      IMPORT_DIR: /data/imports
+      STATE_DIR: /data/state
+      LEDGER_DIR: /data/ledger
+      WATCHLIST_DIR: /watchlist
+      OPENALGO_URL: http://openalgo:5000
+      EXTERNAL_CALLS_BUCKET: ${EXTERNAL_CALLS_BUCKET:?set by the startup script}
+      TZ: Asia/Kolkata
+    volumes:
+      - /srv/data/tradelog/uploads:/data/uploads
+      - /srv/data/tradelog/imports:/data/imports
+      - /srv/data/tradelog/state:/data/state
+      - /srv/data/tradelog/ledger:/data/ledger
+      - /srv/data/watchlist/market_data:/watchlist:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
+  frontend:
+    build: /opt/stack/tradelog/frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:80"   # reached over Tailscale (tailscale serve), never the internet
+    depends_on: [backend]
+    networks: [internal]
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+      TZ: Asia/Kolkata
+    volumes:
+      - /srv/data/tradelog/backups:/backups
+      - /opt/stack/tradelog/scripts/backup.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
+  openalgo:
+    image: ${OPENALGO_IMAGE:?set by the startup script}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"              # reached over Tailscale (tailscale serve); tradelog uses http://openalgo:5000
+    environment:
+      FLASK_ENV: production
+      FLASK_DEBUG: "0"
+      TZ: Asia/Kolkata
+      OPENBLAS_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      NUMEXPR_NUM_THREADS: "2"
+      NUMBA_NUM_THREADS: "2"
+      STRATEGY_MEMORY_LIMIT_MB: "512"
+    shm_size: 512m
+    volumes:
+      - /srv/data/openalgo/db:/app/db
+      - /srv/data/openalgo/log:/app/log
+      - /srv/data/openalgo/strategies:/app/strategies
+      - /srv/data/openalgo/keys:/app/keys
+      - /srv/data/openalgo/tmp:/app/tmp
+      # OpenAlgo reads its settings from /app/.env: the openalgo-env secret, written by the startup script
+      - type: bind
+        source: ./openalgo.env
+        target: /app/.env
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5000/auth/check-setup"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks: [internal]
+
+  # Daily watchlist pipeline. Not started by `up`; run by stack-pipeline.service:
+  #   stack --profile jobs run --rm pipeline --date <previous trading day>
+  pipeline:
+    profiles: [jobs]
+    build: /opt/stack/watchlist_pipeline
+    env_file: watchlist.env
+    environment:
+      WATCHLIST_STORAGE_MODE: gcs
+      WATCHLIST_GCS_BUCKET: ${WATCHLIST_GCS_BUCKET:?set by the startup script}
+      WATCHLIST_DATA_ROOT: /srv/data/watchlist
+      TZ: Asia/Kolkata
+    volumes:
+      - /srv/data/watchlist:/srv/data/watchlist
+    networks: [internal]
+
+networks:
+  internal:

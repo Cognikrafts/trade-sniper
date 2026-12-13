@@ -1,0 +1,61 @@
+# Tests for every pull request into master (and reused by deploy.yml before publishing).
+# Protect master (Settings > Branches): require a PR and the "checks" job, so only tested code reaches it.
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tradelog/backend/requirements*.txt
+
+      - name: tradelog tests
+        working-directory: tradelog/backend
+        env:
+          DATABASE_URL: sqlite:///./test.db
+        run: |
+          pip install -r requirements-dev.txt
+          python -m pytest -q
+
+      - name: control bot rules tests
+        run: python -m unittest discover -s deploy/tests -v
+
+      - name: Python syntax (VM agent, monitor, release scripts, pipeline)
+        run: |
+          python -m py_compile deploy/vm/agent/*.py deploy/monitor/*.py deploy/release/*.py
+          python -m compileall -q watchlist_pipeline
+
+      - name: shell syntax (VM scripts)
+        run: for f in deploy/vm/scripts/*.sh; do bash -n "$f" || exit 1; done
+
+      - name: no CRLF in files that run on the VM
+        run: |
+          if grep -rlI $'\r' deploy/vm deploy/terraform/*.tftpl; then echo "CRLF found (see above)"; exit 1; fi
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.14"
+
+      - name: terraform fmt + validate
+        working-directory: deploy/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: build the release bundles (dry run)
+        run: python deploy/release/package.py --out "$RUNNER_TEMP/release"

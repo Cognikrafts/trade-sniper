@@ -1,0 +1,274 @@
+# ranking_config.yaml - every parameter used by rank_stocks.py.
+# Change a number, rerun, compare. Weights inside a block are re-normalised over the components that have data,
+# so they do not need to sum to 1.
+#
+# Scores are PERCENTILES (0-100, higher = better) of each component, then a weighted average.
+# Banks / NBFCs / insurers ("is_financial") use their own weights (P/B + ROE, no EV/EBITDA or debt ratios).
+
+# ---- how the three scores combine into the composite --------------------------------------------------------------
+composite:
+  valuation: 0.40
+  quality: 0.35
+  growth: 0.25
+confidence_weight: 0.30        # composite = base x (1 - w + w x confidence/100): w=0.3 -> confidence can cut up to 30%
+min_component_coverage: 0.50    # a score needs at least this share of its weights to have data, else it is blank
+
+# ---- peers --------------------------------------------------------------------------------------------------------
+peers:
+  min_peers: 5                  # a peer group needs this many valid values, else only the whole universe is used
+  peer_weight: 0.50             # score = w x percentile-in-peer-group + (1-w) x percentile-in-universe
+
+# ---- valuation: "is it cheap?" (lower P/E, EV/EBITDA, PEG, P/B = better) -----------------------------------------------
+valuation_nonfinancial:
+  pe: 0.30
+  ev_ebitda: 0.20
+  peg: 0.20
+  peer_discount: 0.20           # 1 - P/E / peer-median P/E  (higher = cheaper than peers)
+  pb: 0.10
+  fwd_pe: 0.15                  # price / analyst next-year EPS estimate (extras; needs forecasts)
+  target_upside: 0.05           # analyst mean price target vs price (extras; noisy, keep small)
+valuation_financial:
+  pb: 0.50
+  pe: 0.30
+  peer_discount: 0.20
+  fwd_pe: 0.10
+  target_upside: 0.05
+peg_max: 10                     # PEG above this is treated as not meaningful
+tax_rate: 0.25                  # used to turn an exceptional (pre-tax) item into an after-tax EPS adjustment
+# own-history P/E (pe_percentile_5y) is not available yet; when that column exists it is picked up automatically:
+valuation_history_weight: 0.20  # added to the valuation block ONLY if a pe_percentile_5y column is present
+
+# ---- quality: "is it a good business?" ------------------------------------------------------------------------------
+quality_nonfinancial:
+  roe_3y: 0.15
+  roe_ttm: 0.05
+  roce_ttm: 0.20
+  opm_trend: 0.10               # operating margin now minus 4 quarters ago (percentage points)
+  de_ratio: 0.15                # lower = better
+  interest_coverage: 0.05
+  cfo_to_pat: 0.10
+  promoter_pct: 0.05
+  promoter_chg_q: 0.05
+  promoter_pledge: 0.10          # % of promoter shares pledged (NSE pledged data); lower = better; set 0 to switch off
+  piotroski: 0.08                # Piotroski F-score 0-9 (extras: Tapetide screener ratio)
+  altman_z: 0.04                 # Altman Z (extras); non-financials only
+quality_financial:
+  roe_3y: 0.40
+  roe_ttm: 0.30
+  promoter_pct: 0.10
+  promoter_chg_q: 0.10
+  promoter_pledge: 0.10
+  piotroski: 0.05
+
+# ---- growth: "is it growing?" -----------------------------------------------------------------------------------------
+growth:
+  pat_growth: 0.35              # median of the last 4 quarters' YoY PAT growth (clipped to -100..300)
+  growth_consistency: 0.20      # share of those quarters with positive growth
+  rev_yoy_q0: 0.10
+  eps_cagr_3y: 0.25
+  rev_cagr_3y: 0.10
+  est_eps_growth: 0.15          # analyst next-year EPS vs last actual (extras)
+  est_rev_growth: 0.05          # analyst next-year revenue vs last actual (extras)
+  eps_surprise: 0.05            # last quarter EPS actual vs estimate (extras)
+  beat_streak: 0.05             # of the last 4 quarters, how many beat estimates (extras)
+
+# components that only exist for stocks fundamentals_fetch.py fetched extras for (top-N). They add to the score where
+# present but do not count as missing data (no coverage or confidence penalty for the others).
+optional_components: [fwd_pe, target_upside, piotroski, altman_z, est_eps_growth, est_rev_growth, eps_surprise, beat_streak]
+extras:                         # clipping so one wild number cannot dominate a percentile
+  fwd_pe_max: 200
+  upside_clip: [-50, 100]
+  growth_clip: [-50, 100]
+  surprise_clip: [-50, 50]
+  altman_max: 10
+
+# ---- confidence: "can I trust the numbers?" (starts at 100, points are subtracted) ----------------------------------
+confidence:
+  flag_penalties:               # tokens in the flags column
+    recent_ipo: 25
+    results_soon: 15            # results confirmed within a few days: numbers are about to change
+    fundamentals_behind_nse: 15 # NSE shows a newer results filing than the fundamentals source
+    loss_making: 20
+    one_off: 5                  # one-off adjusted only approximately
+    price_jump_check_split_bonus: 10
+    split_bonus_soon: 10
+    short_price_history: 5
+    bse_nse_price_gap: 5
+    promoter_mismatch: 5
+    ex_date_soon: 3
+  unclassified_peer_group: 5
+  no_peer_median: 5
+  financial_without_bank_metrics: 15   # no GNPA/NIM/CASA data for banks yet
+  few_quarters: {below: 8, penalty: 5}
+  very_few_quarters: {below: 5, penalty: 15}
+  thin_liquidity: {below_cr: 10, penalty: 10}      # 20-day average traded value, Rs crore
+  coverage_penalty: {valuation: 20, quality: 15, growth: 10}   # x (1 - share of weights that had data)
+
+# ---- red flags: rules of thumb from your data guide (shown as text, they do not change the score) ----------------------
+red_flags:
+  roe_3y_below: 10
+  roce_below: 12
+  de_above: 1.0
+  debt_rise_pct: 25             # borrowings up more than this % in a year (and D/E above 0.5)
+  interest_coverage_below: 3
+  cfo_to_pat_below: 0.8
+  margin_drop_pts: 3            # operating margin fell by this many points or more
+  pat_down_quarters: 3          # PAT fell YoY in this many of the last 4 quarters
+  promoter_drop_pts: 2
+  pledge_above_pct: 20          # high_pledge flag when this % (or more) of promoter shares is pledged
+  peg_above: 2
+  expensive_vs_peers_pct: -25   # peer_discount_pct at or below this
+  target_downside_pct: -10      # analyst_downside: mean target is this % (or more) BELOW the price
+  eps_miss_pct: -10             # earnings_miss: last EPS was this % (or more) below the estimate
+  piotroski_at_most: 3          # weak_piotroski: F-score at or below this (0-9)
+  altman_below: 1.8             # distress_zone: Altman Z below this (non-financials)
+  negative_events_30d: 3        # negative_news: this many sentiment-negative events in 30 days
+
+# ---- Tapetide screener ratios as extra components -----------------------------------------------------------------
+# Read from sr_<name> columns (merge_reference.py joins fundamentals_screener_full.csv). `names` = candidate ratio names,
+# lower-case with underscores (screener-style, e.g. "Historical PE 5Years" -> historical_pe_5years); first one with data wins.
+# A ratio that is not found is skipped with a log line, so wrong guesses cost nothing. Optional components: they never
+# count as missing data. weight 0 switches one off. block = valuation | quality | growth. higher = higher is better.
+# After the first run read the log line "screener ratios configured but NOT found" and fix names from the sr_* columns.
+screener_components:
+  pe_vs_history:                 # P/E now vs the stock's own 5-year median: positive = cheaper than its own history
+    block: valuation
+    names: [historical_pe_5years, median_pe_5years, historical_pe_3years]
+    derive: pe_vs_hist
+    higher: true
+    weight: 0.10
+    clip: [-100, 100]
+    financial: true
+    nonfinancial_only: false
+  price_to_fcf:
+    block: valuation
+    names: [price_to_free_cash_flow, price_to_fcf]
+    positive_only: true
+    higher: false
+    weight: 0.08
+    clip: [0, 150]
+    nonfinancial_only: true
+  price_to_sales:
+    block: valuation
+    names: [price_to_sales]
+    positive_only: true
+    higher: false
+    weight: 0.04
+    clip: [0, 50]
+    nonfinancial_only: true
+  dividend_yield:
+    block: valuation
+    names: [dividend_yield]
+    higher: true
+    weight: 0.03
+    clip: [0, 10]
+    financial: true
+  roic:
+    block: quality
+    names: [return_on_invested_capital, roic]
+    higher: true
+    weight: 0.06
+    clip: [-20, 60]
+    nonfinancial_only: true
+  roe_5y:
+    block: quality
+    names: [average_return_on_equity_5years, return_on_equity_5years]
+    higher: true
+    weight: 0.06
+    clip: [-20, 60]
+    financial: true
+  roa:
+    block: quality
+    names: [return_on_assets]
+    higher: true
+    weight: 0.04
+    clip: [-5, 25]
+    financial: true
+    weight_financial: 0.12
+  current_ratio:
+    block: quality
+    names: [current_ratio]
+    higher: true
+    weight: 0.04
+    clip: [0, 4]
+    nonfinancial_only: true
+  fii_holding_change:
+    block: quality
+    names: [change_in_fii_holding]
+    higher: true
+    weight: 0.02
+    clip: [-10, 10]
+  dii_holding_change:
+    block: quality
+    names: [change_in_dii_holding]
+    higher: true
+    weight: 0.02
+    clip: [-10, 10]
+  sales_growth_5y:
+    block: growth
+    names: [sales_growth_5years]
+    higher: true
+    weight: 0.05
+    clip: [-30, 60]
+    nonfinancial_only: true
+  profit_growth_5y:
+    block: growth
+    names: [profit_growth_5years]
+    higher: true
+    weight: 0.08
+    clip: [-50, 100]
+    financial: true
+
+# ---- History metrics (history_metrics.py, from the 3-year NSE bhavcopy + Tapetide quarterly EPS) ---------------------
+# Every hm_* column of history_metrics.csv is joined and written to fundamental_ranking.csv / rank.csv for analysis.
+# The entries below can also SCORE them, same rules as screener_components: `names` are hm_<name> columns, optional
+# components, block = valuation | quality | growth, higher = higher is better. ALL START AT WEIGHT 0 (= shown, not
+# scored). Give one a weight only after checking that it predicts forward returns on your own history.
+history_metrics:
+  csv: "market_data/{date}/history_metrics.csv"
+history_components:
+  hist_pe_discount:            # % cheaper than its own median P/E over the history (+ = cheaper)
+    block: valuation
+    names: [pe_vs_median_pct]
+    higher: true
+    weight: 0
+    clip: [-100, 100]
+    financial: true
+  hist_pe_percentile:          # where today's P/E sits in its own history (0 = cheapest it has been)
+    block: valuation
+    names: [pe_percentile_hist]
+    higher: false
+    weight: 0
+    financial: true
+  drawdown_3y:                 # worst fall from a peak over 3 years (less negative = better)
+    block: quality
+    names: [maxdd_3y_pct]
+    higher: true
+    weight: 0
+    financial: true
+  downside_vol_1y:
+    block: quality
+    names: [downside_vol_1y_pct]
+    higher: false
+    weight: 0
+    clip: [0, 150]
+    financial: true
+  beta_1y:
+    block: quality
+    names: [beta_1y]
+    higher: false
+    weight: 0
+    clip: [-1, 3]
+    financial: true
+  liquidity_1y:                # median daily traded value over a year, Rs crore
+    block: quality
+    names: [turnover_med_1y_cr]
+    higher: true
+    weight: 0
+    financial: true
+  circuit_days_1y:             # days locked at a circuit (open = high = low = close)
+    block: quality
+    names: [circuit_days_1y]
+    higher: false
+    weight: 0
+    financial: true

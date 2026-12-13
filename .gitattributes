@@ -1,0 +1,8 @@
+# Store text as LF. The deploy bundles are zipped from this working tree and run on Linux,
+# so shell scripts, systemd units and the startup template must never get CRLF on checkout.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.png binary
+*.ico binary
+*.zip binary
