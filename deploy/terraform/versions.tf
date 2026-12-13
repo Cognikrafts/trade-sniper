@@ -13,7 +13,7 @@ terraform {
   # Optional: keep state in a bucket instead of this folder.
   # backend "gcs" {
   #   bucket = "YOUR-STATE-BUCKET"
-  #   prefix = "paper-trader"
+  #   prefix = "trade-sniper-vm"
   # }
 }
 

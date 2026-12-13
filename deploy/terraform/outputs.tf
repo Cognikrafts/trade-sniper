@@ -27,6 +27,7 @@ output "add_secrets" {
     openalgo_env      = "gcloud secrets versions add openalgo-env --data-file=openalgo.env"
     watchlist_env     = "gcloud secrets versions add watchlist-env --data-file=watchlist.env"
     tailscale_authkey = "gcloud secrets versions add tailscale-authkey --data-file=tskey.txt"
+    control_bot_token = "gcloud secrets versions add control-bot-token --data-file=control_bot_token.txt  (token of a SECOND bot from @BotFather; then run control_bot.set_webhook)"
   }
 }
 
@@ -72,5 +73,33 @@ output "vm_checks" {
     ready    = "gcloud compute ssh ${google_compute_instance.vm.name} --zone ${var.zone} --tunnel-through-iap --command 'sudo systemctl start stack-ready'"
     watchdog = "gcloud compute ssh ${google_compute_instance.vm.name} --zone ${var.zone} --tunnel-through-iap --command 'sudo /opt/stack/vm/scripts/watchdog.sh'"
     timers   = "gcloud compute ssh ${google_compute_instance.vm.name} --zone ${var.zone} --tunnel-through-iap --command 'systemctl list-timers stack-*'"
+  }
+}
+
+output "control_bot" {
+  description = "Control bot (/start /stop /autostop /status). After adding control-bot-token: register the webhook once, then send /help to the new bot."
+  value = var.monitor_enabled ? {
+    set_webhook = "gcloud functions call ${var.name}-monitor --gen2 --region ${var.region} --data '{\"action\":\"set_webhook\"}'"
+    logs        = "gcloud functions logs read ${var.name}-bot --region ${var.region} --gen2 --limit 20"
+    agent_log   = "gcloud compute ssh ${google_compute_instance.vm.name} --zone ${var.zone} --tunnel-through-iap --command 'sudo journalctl -u stack-agent -n 50'"
+  } : null
+}
+
+output "github_actions" {
+  description = "Set these as repository VARIABLES (Settings > Secrets and variables > Actions > Variables). They are not secret."
+  value = local.github == 1 ? {
+    GCP_WIF_PROVIDER = google_iam_workload_identity_pool_provider.github[0].name
+    GCP_DEPLOY_SA    = google_service_account.github_deploy[0].email
+    DEPLOY_BUCKET    = google_storage_bucket.deploy.name
+  } : null
+}
+
+output "release_commands" {
+  description = "Publish, list and roll back the code the VM deploys at its next boot."
+  value = {
+    first_publish = "python deploy/release/package.py && python deploy/release/publish.py --bucket ${google_storage_bucket.deploy.name}   (from the repo root, on an up-to-date master; or run the Deploy workflow)"
+    list          = "python deploy/release/publish.py --bucket ${google_storage_bucket.deploy.name} --list"
+    rollback      = "python deploy/release/publish.py --bucket ${google_storage_bucket.deploy.name} --rollback <commit>   (or the Deploy workflow with rollback_to)"
+    live          = "gcloud storage cat gs://${google_storage_bucket.deploy.name}/releases/current"
   }
 }

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Rendered by Terraform into the VM's startup-script metadata. GCE runs it as root on EVERY boot,
-# so each trading morning also deploys the latest bundles and secrets you applied.
+# so each trading morning also deploys the code release GitHub Actions published from master
+# (gs://<deploy bucket>/releases/current) and the latest secrets.
 # Log:  sudo journalctl -u google-startup-scripts -b
 # Ends with a "VM up" Telegram report (scripts/vm-up.sh); problems found on the way are listed in it.
 # (Template: write bash variables as $NAME without braces; brace form is read by Terraform.)
@@ -72,7 +73,27 @@ if [ ! -f /swapfile ]; then # headroom for the pipeline (Chromium) and the front
 fi
 swapon -a || true
 
-# ---- 3. bundles -> /opt/stack/{tradelog,watchlist_pipeline,vm} ---------------
+# ---- 3. code release -> /opt/stack/{tradelog,watchlist_pipeline,vm} ----------
+# releases/current names the commit; its zips are in releases/<commit>/. Read once per boot: a release
+# published during the day goes live at the next morning's boot. Rollback = point "current" at an older one.
+RELEASES=${releases_uri}
+REL=$(gcloud storage cat "$RELEASES/current" 2>/dev/null | tr -d '[:space:]')
+OLD_REL=$(cat $STACK/.release 2>/dev/null || true)
+if [ -z "$REL" ]; then
+  if [ -z "$OLD_REL" ]; then
+    log "no release published yet ($RELEASES/current missing): run the Deploy workflow (or deploy/release/publish.py)"
+    # Nothing to run. Power off (a weekend VM would otherwise bill until someone notices), unless you keep it on.
+    if [ -f $DATA/.no-auto-stop ] || gcloud storage ls "gs://$DATA_BUCKET/control/no-auto-stop" >/dev/null 2>&1; then
+      log "stay-on marker: VM stays on without code"
+    else
+      echo "no code release published" > /run/stack-stop-reason
+      systemctl poweroff
+    fi
+    exit 1
+  fi
+  note "⚠️ could not read the release pointer; kept code $(echo $OLD_REL | cut -c1-7)"
+  REL=$OLD_REL
+fi
 # deploy_bundle <uri> <folder> [rsync excludes...]: unpack, then mirror into the folder
 # (files removed from the repo disappear on the VM; the excludes are kept).
 # A bundle whose zip did not change since the last boot is left alone (CHANGED lists the ones that did).
@@ -94,17 +115,30 @@ deploy_bundle() {
       log "deployed $name"
     else
       note "could not unpack $name; kept the previous version"
+      DEPLOY_FAILED=1
     fi
   else
     note "could not fetch $uri; kept the previous $name"
+    DEPLOY_FAILED=1
   fi
   rm -rf "$tmp"
 }
-deploy_bundle "${tradelog_uri}" tradelog --exclude=/data --exclude=/.env
-deploy_bundle "${pipeline_uri}" watchlist_pipeline
-deploy_bundle "${vm_uri}" vm --exclude='*.env' --exclude=/.env
+DEPLOY_FAILED=""
+if [ "$REL" != "$OLD_REL" ]; then
+  deploy_bundle "$RELEASES/$REL/tradelog.zip" tradelog --exclude=/data --exclude=/.env
+  deploy_bundle "$RELEASES/$REL/watchlist_pipeline.zip" watchlist_pipeline
+  deploy_bundle "$RELEASES/$REL/vm.zip" vm --exclude='*.env' --exclude=/.env
+  if [ -n "$DEPLOY_FAILED" ]; then
+    note "⚠️ release $(echo $REL | cut -c1-7) only partly deployed; it is retried at the next boot"
+  else
+    gcloud storage cat "$RELEASES/$REL/manifest.json" > $STACK/.release.json 2>/dev/null || true
+    echo "$REL" > $STACK/.release
+  fi
+else
+  log "release $REL already deployed"
+fi
 chmod +x $STACK/vm/scripts/*.sh $STACK/tradelog/scripts/*.sh 2>/dev/null || true
-[ -n "$CHANGED" ] && note "new code deployed:$CHANGED"
+[ -n "$CHANGED" ] && note "new code deployed: $(echo $REL | cut -c1-7)$(python3 -c 'import json,sys; print(" - " + json.load(open(sys.argv[1]))["subject"][:80])' $STACK/.release.json 2>/dev/null) ($CHANGED )"
 
 # ---- 4. secrets -> env files ----------------------------------------------------
 # fetch_secret <name> <dest> <mode> <owner>: keeps the old file if the secret has no value yet.
@@ -151,7 +185,11 @@ DATA_BUCKET=${data_bucket}
 EXTERNAL_CALLS_BUCKET=${external}
 DAY_END_WAIT_MINUTES=${wait_minutes}
 FALLBACK_STOP_TIME=${fallback_stop_time}
+SCHEDULE_START_TIME=${schedule_start_time}
 WATCHDOG_STALE_SECONDS=${watchdog_stale_seconds}
+CMD_SUBSCRIPTION=${cmd_subscription}
+CONTROL_BOT_SECRET=control-bot-token
+AUTOSTOP_WARN_MINUTES=${autostop_warn_minutes}
 EOF
 
 # `stack` = docker compose for this project:  stack ps | stack logs -f backend
@@ -183,6 +221,8 @@ if [ "$(TZ=${timezone} date +%m)" = 12 ] && ! ls $MARKET_DATA/reference/holidays
 fi
 if [ -f $DATA/.no-auto-stop ]; then
   note "🟡 stay-on marker present: holiday gate skipped"
+elif force_active; then
+  note "🛠️ maintenance start (/start force): holiday gate skipped"
 else
   python3 $TRADING_DAY_PY --market-data $MARKET_DATA --date "$(today)"
   rc=$?
@@ -237,6 +277,7 @@ for u in stack-pipeline stack-day-end stack-ready stack-watchdog; do
   cp $VM/systemd/$u.service $VM/systemd/$u.timer /etc/systemd/system/
   mkdir -p /etc/systemd/system/$u.timer.d
 done
+cp $VM/systemd/stack-agent.service /etc/systemd/system/ # control-bot agent (/stop, /autostop, maintenance stop)
 cat > /etc/systemd/system/stack-pipeline.timer.d/schedule.conf <<'EOF'
 [Timer]
 OnCalendar=
@@ -254,6 +295,8 @@ OnCalendar=Mon..Fri *-*-* ${ready_check_time}:00 ${timezone}
 EOF
 systemctl daemon-reload
 systemctl enable --now stack-pipeline.timer stack-day-end.timer stack-ready.timer stack-watchdog.timer
+systemctl enable stack-agent.service
+systemctl restart stack-agent.service
 
 # ---- 8. start the stack --------------------------------------------------------------------
 if [ -s $VM/tradelog.env ]; then

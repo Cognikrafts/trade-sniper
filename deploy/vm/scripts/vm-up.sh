@@ -31,10 +31,17 @@ try: print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))
 except Exception: print("")' 2>/dev/null)
 [ -n "$ts_url" ] && ts="✅ https://$ts_url (tradelog :8443)" || ts="❌ not connected (secret tailscale-authkey?)"
 
+# code release (written by the startup script from the deploy bucket's releases/current)
+code=$(python3 -c 'import json,sys
+m = json.load(open(sys.argv[1]))
+print("%s@%s (%s) %s" % (m.get("branch", "?"), m["short"], m.get("committed", "")[:10], m.get("subject", "")[:60]))' "$STACK_DIR/.release.json" 2>/dev/null)
+[ -n "$code" ] || code="$(cut -c1-7 "$STACK_DIR/.release" 2>/dev/null || echo "?")"
+
 disk_boot=$(disk_pct /)
 disk_data=$(disk_pct "$DATA")
 stay=""
-[ -f "$NO_AUTO_STOP" ] && stay=$'\n'"🟡 Stay-on marker present: the VM will NOT power itself off. Remove it when done."
+force_active && stay=$'\n'"🛠️ Maintenance session (/start force): auto-stops on its own; /stop (control bot) when done."
+[ -f "$NO_AUTO_STOP" ] && stay+=$'\n'"🟡 Stay-on marker present: the VM will NOT power itself off. Remove it when done."
 
 notes=""
 [ -s /run/stack-boot-notes ] && notes=$'\n\nNotes:\n'"$(sed 's/^/• /' /run/stack-boot-notes)"
@@ -49,6 +56,7 @@ Kite (tradelog): $kite
 OpenAlgo (paper): $oa
 Paper plans live: ${open:-none}
 Pipeline: $pipe
+Code: $code
 Tailscale: $ts
 Disk: boot ${disk_boot:-?}% · data ${disk_data:-?}%$stay$notes
 

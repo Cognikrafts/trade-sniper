@@ -15,7 +15,7 @@ fi
 up=$(uptime -p 2>/dev/null | sed 's/^up //')
 day="$([ -f "$STATE_DIR/day_done_$TODAY" ] && echo "day closed ✅" || echo "day NOT closed (no ledger marker)")"
 case "$reason" in
-  day-end*|NSE\ holiday*) icon="🔴" ;;
+  day-end*|NSE\ holiday*|telegram*|auto-stop*|maintenance*) icon="🔴" ;;
   *) icon="⚠️" ;;
 esac
 tg "$icon VM stopping $(TZ=$TZ_NAME date '+%a %d %b %H:%M')

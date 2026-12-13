@@ -1,4 +1,4 @@
-# ------------------------------------------------------------------ off-VM monitor
+# ------------------------------------------------------------------ off-VM monitor + control bot
 # The VM reports on itself in Telegram (VM up, pipeline, pre-market READY, watchdog, day-end, VM stopping).
 # This part covers what the VM cannot say: it did not start, went silent, or did not stop.
 #   Cloud Function <name>-monitor (gen2, Python) + 3 Cloud Scheduler jobs (the free tier is 3 per billing account):
@@ -6,18 +6,50 @@
 #   Optional: a budget used only as a cost feed (Pub/Sub) for the weekly cost message (billing_account_id).
 # Telegram uses the tradelog bot: the function reads TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID from the
 # tradelog-env secret at run time, so no token is stored in Terraform state.
+#
+# Control bot (ported from infra/): Cloud Function <name>-bot, a Telegram webhook for /start, /start force,
+# /stop, /autostop, /status. It needs its OWN bot (secret control-bot-token): tradelog's bot polls on the VM,
+# and Telegram allows either polling or a webhook per bot. It starts the VM and writes metadata keys (auto-stop,
+# maintenance session); commands for the running VM go over Pub/Sub (<name>-vm-cmd) to the VM agent
+# (deploy/vm/agent/agent.py), which checks paper plans before stopping and enforces the auto-stops.
 
 locals {
   monitor     = var.monitor_enabled ? 1 : 0
   billing     = var.monitor_enabled && var.billing_account_id != "" ? 1 : 0
   monitor_dir = "${local.repo_dir}/deploy/monitor"
+  # function zip = deploy/monitor/* + the shared rules.py from the VM agent (one copy for both)
+  monitor_files = {
+    for f in fileset(local.monitor_dir, "*.{py,txt}") : f => "${local.monitor_dir}/${f}"
+  }
+  monitor_env = {
+    PROJECT_ID            = var.project_id
+    ZONE                  = var.zone
+    INSTANCE              = google_compute_instance.vm.name
+    TIMEZONE              = var.timezone
+    DATA_BUCKET           = google_storage_bucket.data.name
+    TELEGRAM_SECRET       = "tradelog-env"
+    CONTROL_BOT_SECRET    = "control-bot-token"
+    CONFIRM_SUCCESS       = tostring(var.monitor_confirm_success)
+    BUDGET_SUB            = local.billing == 1 ? google_pubsub_subscription.budget[0].id : ""
+    BUDGET_AMOUNT         = tostring(var.budget_amount)
+    BUDGET_CURRENCY       = var.budget_currency
+    BILLING_WEEKDAY       = "Fri"
+    CMD_TOPIC             = local.monitor == 1 ? google_pubsub_topic.vm_cmd[0].id : ""
+    START_WINDOW_OPEN     = var.start_window_open
+    SCHEDULE_START_TIME   = local.schedule_start
+    SCHEDULE_STOP_TIME    = local.fallback_stop_time
+    AUTOSTOP_WARN_MINUTES = tostring(var.autostop_warn_minutes)
+    FORCE_AUTOSTOP_HOURS  = tostring(var.force_autostop_hours)
+    FORCE_MAX_HOURS       = tostring(var.force_max_hours)
+    VM_HOURLY_INR         = tostring(var.vm_hourly_inr)
+  }
 }
 
 resource "google_project_service" "monitor" {
   for_each = toset(var.monitor_enabled ? concat(
     ["cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com",
-    "artifactregistry.googleapis.com", "cloudscheduler.googleapis.com"],
-    var.billing_account_id != "" ? ["pubsub.googleapis.com", "billingbudgets.googleapis.com"] : []
+    "artifactregistry.googleapis.com", "cloudscheduler.googleapis.com", "pubsub.googleapis.com"],
+    var.billing_account_id != "" ? ["billingbudgets.googleapis.com"] : []
   ) : [])
   service            = each.value
   disable_on_destroy = false
@@ -51,10 +83,67 @@ resource "google_project_iam_member" "monitor_compute" {
 }
 
 resource "google_secret_manager_secret_iam_member" "monitor_tg" {
-  count     = local.monitor
-  secret_id = google_secret_manager_secret.s["tradelog-env"].id
+  for_each  = toset(var.monitor_enabled ? ["tradelog-env", "control-bot-token"] : [])
+  secret_id = google_secret_manager_secret.s[each.value].id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.monitor[0].email}"
+}
+
+# The bot starts the VM and writes its run-time metadata; the VM agent writes metadata (stop reason).
+# Scoped to THIS instance. start/setMetadata on a VM with a service account also need actAs on it.
+resource "google_compute_instance_iam_member" "control" {
+  for_each = var.monitor_enabled ? {
+    vm  = local.sa_member
+    bot = "serviceAccount:${google_service_account.monitor[0].email}"
+  } : {}
+  zone          = var.zone
+  instance_name = google_compute_instance.vm.name
+  role          = "roles/compute.instanceAdmin.v1"
+  member        = each.value
+}
+
+resource "google_service_account_iam_member" "control_act_as" {
+  for_each = var.monitor_enabled ? {
+    vm  = local.sa_member
+    bot = "serviceAccount:${google_service_account.monitor[0].email}"
+  } : {}
+  service_account_id = google_service_account.vm.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = each.value
+}
+
+# Bot -> VM agent commands. Short retention: a /stop sent while the VM is off must not run at the next boot
+# (the agent also ignores commands older than 3 minutes).
+resource "google_pubsub_topic" "vm_cmd" {
+  count                      = local.monitor
+  name                       = "${var.name}-vm-cmd"
+  message_retention_duration = "600s"
+  depends_on                 = [google_project_service.monitor]
+}
+
+resource "google_pubsub_subscription" "vm_cmd" {
+  count                      = local.monitor
+  name                       = "${var.name}-vm-cmd-pull"
+  topic                      = google_pubsub_topic.vm_cmd[0].id
+  ack_deadline_seconds       = 30
+  message_retention_duration = "600s"
+  expiration_policy {
+    ttl = "" # never expires
+  }
+}
+
+resource "google_pubsub_topic_iam_member" "bot_publisher" {
+  count  = local.monitor
+  topic  = google_pubsub_topic.vm_cmd[0].id
+  role   = "roles/pubsub.publisher"
+  member = "serviceAccount:${google_service_account.monitor[0].email}"
+}
+
+resource "google_pubsub_subscription_iam_member" "vm_cmd_subscriber" {
+  count        = local.monitor
+  subscription = google_pubsub_subscription.vm_cmd[0].id
+  role         = "roles/pubsub.subscriber"
+  member       = local.sa_member
 }
 
 resource "google_storage_bucket_iam_member" "monitor_data" {
@@ -74,9 +163,18 @@ resource "google_project_iam_member" "monitor_build" {
 # -- function source (in the deploy bucket) and the function
 data "archive_file" "monitor" {
   type        = "zip"
-  source_dir  = local.monitor_dir
   output_path = "${path.module}/.build/monitor.zip"
-  excludes    = ["__pycache__", "**/__pycache__/**", "**/*.pyc"]
+  dynamic "source" {
+    for_each = local.monitor_files
+    content {
+      filename = source.key
+      content  = file(source.value)
+    }
+  }
+  source {
+    filename = "rules.py"
+    content  = file("${local.vm_dir}/agent/rules.py")
+  }
 }
 
 resource "google_storage_bucket_object" "monitor" {
@@ -111,19 +209,7 @@ resource "google_cloudfunctions2_function" "monitor" {
     ingress_settings               = "ALLOW_ALL" # callers still need run.invoker (OIDC from the scheduler)
     all_traffic_on_latest_revision = true
     service_account_email          = google_service_account.monitor[0].email
-    environment_variables = {
-      PROJECT_ID      = var.project_id
-      ZONE            = var.zone
-      INSTANCE        = google_compute_instance.vm.name
-      TIMEZONE        = var.timezone
-      DATA_BUCKET     = google_storage_bucket.data.name
-      TELEGRAM_SECRET = "tradelog-env"
-      CONFIRM_SUCCESS = tostring(var.monitor_confirm_success)
-      BUDGET_SUB      = local.billing == 1 ? google_pubsub_subscription.budget[0].id : ""
-      BUDGET_AMOUNT   = tostring(var.budget_amount)
-      BUDGET_CURRENCY = var.budget_currency
-      BILLING_WEEKDAY = "Fri"
-    }
+    environment_variables          = merge(local.monitor_env, { BOT_URL = google_cloudfunctions2_function.bot[0].service_config[0].uri })
   }
 
   depends_on = [
@@ -133,6 +219,52 @@ resource "google_cloudfunctions2_function" "monitor" {
     google_secret_manager_secret_iam_member.monitor_tg,
     google_storage_bucket_iam_member.monitor_data,
   ]
+}
+
+# Control bot: same zip, entry point "webhook". Telegram can't send OIDC tokens, so the URL is public;
+# every request must carry the X-Telegram-Bot-Api-Secret-Token derived from the bot token and come from
+# the owner's chat, everything else is rejected or ignored.
+resource "google_cloudfunctions2_function" "bot" {
+  count    = local.monitor
+  name     = "${var.name}-bot"
+  location = var.region
+
+  build_config {
+    runtime         = "python312"
+    entry_point     = "webhook"
+    service_account = google_service_account.monitor_build[0].id
+    source {
+      storage_source {
+        bucket = google_storage_bucket.deploy.name
+        object = google_storage_bucket_object.monitor[0].name
+      }
+    }
+  }
+
+  service_config {
+    available_memory               = "256M"
+    timeout_seconds                = 60
+    max_instance_count             = 1
+    min_instance_count             = 0 # a warm instance would cost a few $ a month; cold start ~2-4 s
+    ingress_settings               = "ALLOW_ALL"
+    all_traffic_on_latest_revision = true
+    service_account_email          = google_service_account.monitor[0].email
+    environment_variables          = local.monitor_env
+  }
+
+  depends_on = [
+    google_project_service.monitor,
+    google_project_iam_member.monitor_build,
+    google_secret_manager_secret_iam_member.monitor_tg,
+  ]
+}
+
+resource "google_cloud_run_service_iam_member" "bot_public" {
+  count    = local.monitor
+  location = var.region
+  service  = google_cloudfunctions2_function.bot[0].name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
 }
 
 resource "google_cloud_run_service_iam_member" "monitor_invoker" {

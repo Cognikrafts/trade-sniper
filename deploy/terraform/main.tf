@@ -2,7 +2,6 @@ data "google_project" "this" {}
 
 locals {
   repo_dir     = abspath("${path.module}/../..")
-  tradelog_dir = "${local.repo_dir}/tradelog"
   pipeline_dir = "${local.repo_dir}/watchlist_pipeline"
   vm_dir       = "${local.repo_dir}/deploy/vm"
   tags         = [var.name]
@@ -14,13 +13,16 @@ locals {
   # "30 17 * * 1-5" -> "17:30": the shutdown message uses it to tell a fallback stop from a manual one.
   stop_parts         = split(" ", var.stop_schedule)
   fallback_stop_time = try(format("%02d:%02d", tonumber(local.stop_parts[1]), tonumber(local.stop_parts[0])), "")
+  start_parts        = split(" ", var.start_schedule)
+  schedule_start     = try(format("%02d:%02d", tonumber(local.start_parts[1]), tonumber(local.start_parts[0])), "06:45")
 
   # The VM's network: its own VPC (default) or an existing one named in var.network.
   network   = var.network == "" ? google_compute_network.vpc[0].id : var.network
   subnet_id = var.network == "" ? google_compute_subnetwork.subnet[0].id : null
 
   # Values are added by you with gcloud; Terraform only creates the empty secrets.
-  secret_ids = ["tradelog-env", "openalgo-env", "watchlist-env", "tailscale-authkey"]
+  # control-bot-token: the separate Telegram bot for /start /stop /autostop /status (monitoring.tf).
+  secret_ids = ["tradelog-env", "openalgo-env", "watchlist-env", "tailscale-authkey", "control-bot-token"]
 }
 
 # ------------------------------------------------------------------ APIs
@@ -175,99 +177,9 @@ resource "google_storage_bucket_iam_member" "vm_read" {
 }
 
 # Source only: no data, secrets, virtualenvs, caches or build output.
-data "archive_file" "tradelog" {
-  type        = "zip"
-  source_dir  = local.tradelog_dir
-  output_path = "${path.module}/.build/tradelog.zip"
-  excludes = [
-    ".env",
-    "**/.env",
-    "data",
-    "data/**",
-    "deploy",
-    "deploy/**",
-    ".git",
-    ".git/**",
-    "**/node_modules",
-    "**/node_modules/**",
-    "**/dist",
-    "**/dist/**",
-    ".venv",
-    ".venv/**",
-    "**/.venv",
-    "**/.venv/**",
-    "**/__pycache__",
-    "**/__pycache__/**",
-    "**/*.pyc",
-    "**/*.db",
-    "**/.pytest_cache",
-    "**/.pytest_cache/**",
-    "**/.mypy_cache/**",
-    "**/.ruff_cache/**",
-    "**/tsconfig.tsbuildinfo",
-  ]
-}
-
-data "archive_file" "pipeline" {
-  type        = "zip"
-  source_dir  = local.pipeline_dir
-  output_path = "${path.module}/.build/watchlist_pipeline.zip"
-  excludes = [
-    ".env",
-    "**/.env",
-    "data",
-    "data/**",
-    ".git",
-    ".git/**",
-    ".venv",
-    ".venv/**",
-    "**/.venv",
-    "**/.venv/**",
-    "**/venv/**",
-    "**/node_modules",
-    "**/node_modules/**",
-    "**/__pycache__",
-    "**/__pycache__/**",
-    "**/*.pyc",
-    "**/.pytest_cache",
-    "**/.pytest_cache/**",
-    "**/.mypy_cache/**",
-    "**/.ruff_cache/**",
-    "**/*.log",
-  ]
-}
-
-data "archive_file" "vm" {
-  type        = "zip"
-  source_dir  = local.vm_dir
-  output_path = "${path.module}/.build/vm.zip"
-  excludes = [
-    ".env",
-    "*.env",
-    "**/*.env",
-  ]
-}
-
-resource "google_storage_bucket_object" "tradelog" {
-  bucket         = google_storage_bucket.deploy.name
-  name           = "tradelog.zip"
-  source         = data.archive_file.tradelog.output_path
-  detect_md5hash = data.archive_file.tradelog.output_base64sha256
-}
-
-resource "google_storage_bucket_object" "pipeline" {
-  bucket         = google_storage_bucket.deploy.name
-  name           = "watchlist_pipeline.zip"
-  source         = data.archive_file.pipeline.output_path
-  detect_md5hash = data.archive_file.pipeline.output_base64sha256
-}
-
-resource "google_storage_bucket_object" "vm" {
-  bucket         = google_storage_bucket.deploy.name
-  name           = "vm.zip"
-  source         = data.archive_file.vm.output_path
-  detect_md5hash = data.archive_file.vm.output_base64sha256
-}
+# The code bundles are NOT built here: GitHub Actions publishes master to
+# gs://<deploy bucket>/releases/<commit>/ and points releases/current at it (deploy/release/, github.tf).
+# The VM deploys whatever "current" names at its next boot. Terraform only manages the infrastructure.
 
 # ------------------------------------------------------------------ network
 
@@ -451,12 +363,8 @@ resource "google_compute_instance" "vm" {
     block-project-ssh-keys = "TRUE"
     # every stop (day-end, holiday, schedule fallback, manual): Telegram "VM stopping" with the reason
     shutdown-script = "#!/bin/bash\n[ -x /opt/stack/vm/scripts/vm-stopping.sh ] && timeout 25 /opt/stack/vm/scripts/vm-stopping.sh\n"
-    # visible marker of the deployed code
-    bundle-md5 = "${data.archive_file.tradelog.output_md5} ${data.archive_file.pipeline.output_md5} ${data.archive_file.vm.output_md5}"
     startup-script = templatefile("${path.module}/startup-script.tftpl", {
-      tradelog_uri           = "gs://${google_storage_bucket.deploy.name}/${google_storage_bucket_object.tradelog.name}"
-      pipeline_uri           = "gs://${google_storage_bucket.deploy.name}/${google_storage_bucket_object.pipeline.name}"
-      vm_uri                 = "gs://${google_storage_bucket.deploy.name}/${google_storage_bucket_object.vm.name}"
+      releases_uri           = "gs://${google_storage_bucket.deploy.name}/releases"
       data_bucket            = google_storage_bucket.data.name
       external               = google_storage_bucket.external.name
       openalgo_image         = var.openalgo_image
@@ -469,11 +377,21 @@ resource "google_compute_instance" "vm" {
       ready_check_time       = var.ready_check_time
       fallback_stop_time     = local.fallback_stop_time
       watchdog_stale_seconds = var.watchdog_stale_seconds
+      schedule_start_time    = local.schedule_start
+      cmd_subscription       = local.monitor == 1 ? google_pubsub_subscription.vm_cmd[0].id : ""
+      autostop_warn_minutes  = var.autostop_warn_minutes
     })
   }
 
   lifecycle {
-    ignore_changes = [boot_disk[0].initialize_params[0].image]
+    # The control bot and the VM agent write these at run time (auto-stop, maintenance session, start/stop reason).
+    ignore_changes = [
+      boot_disk[0].initialize_params[0].image,
+      metadata["ts-autostop"],
+      metadata["ts-force-stop"],
+      metadata["ts-start-reason"],
+      metadata["ts-stop-reason"],
+    ]
   }
 
   depends_on = [

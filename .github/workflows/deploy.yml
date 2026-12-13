@@ -1,0 +1,91 @@
+# master -> deploy bucket. The VM deploys releases/current at its next boot (06:45 on trading days);
+# a running VM is never changed mid-day. Nothing here can reach the VM, its secrets or the data.
+#
+# One-time setup (values: `terraform output github_actions`), as repository VARIABLES, not secrets:
+#   GCP_WIF_PROVIDER, GCP_DEPLOY_SA, DEPLOY_BUCKET
+#
+# Rollback: Actions > Deploy > Run workflow > rollback_to = <commit of an earlier release>.
+name: Deploy
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "tradelog/**"
+      - "watchlist_pipeline/**"
+      - "deploy/vm/**"
+      - "deploy/release/**"
+      - "deploy/tests/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+    inputs:
+      rollback_to:
+        description: "Commit of an already published release to make live (empty = publish master HEAD)"
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false # never cut an upload short; runs queue
+
+jobs:
+  test:
+    if: github.event.inputs.rollback_to == '' || github.event.inputs.rollback_to == null
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production # optional: add required reviewers to it for a manual OK before each publish
+    permissions:
+      contents: read
+      id-token: write # Workload Identity Federation
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build bundles
+        run: python3 deploy/release/package.py --out "$RUNNER_TEMP/release"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: publish to the deploy bucket
+        run: python3 deploy/release/publish.py --bucket "${{ vars.DEPLOY_BUCKET }}" --dir "$RUNNER_TEMP/release" --keep 20
+
+      - name: summary
+        run: |
+          {
+            echo "### Published \`${GITHUB_SHA::7}\`"
+            echo "The VM deploys it at its **next boot** (06:45 on trading days). A running VM keeps today's code."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/release/manifest.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rollback:
+    if: github.event.inputs.rollback_to != '' && github.event.inputs.rollback_to != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: point releases/current at the chosen release
+        env:
+          TARGET: ${{ github.event.inputs.rollback_to }}
+        run: |
+          python3 deploy/release/publish.py --bucket "${{ vars.DEPLOY_BUCKET }}" --rollback "$TARGET"
+          echo "### Rolled back to \`${TARGET::7}\` (applies at the VM's next boot)" >> "$GITHUB_STEP_SUMMARY"

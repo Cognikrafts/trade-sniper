@@ -2,10 +2,14 @@
 # After the day's ledger (started by stack-day-end.timer): wait for tradelog's day_done marker,
 # back up the DB, push ledger + outcomes + backups to the data bucket, clean Docker, power off.
 # One Telegram summary at the end. Keep the VM on today:  sudo touch /srv/data/.no-auto-stop
+# Also run by the control-bot agent for an early stop (/stop "Day-end & stop", /autostop):
+#   DAY_END_WAIT_MINUTES=0 STOP_LABEL="<reason>" day-end.sh   -> no waiting, always powers off.
+WAIT_OVERRIDE=${DAY_END_WAIT_MINUTES-} # from the caller; /etc/stack.conf (read by lib.sh) would override it
+STOP_LABEL=${STOP_LABEL-}
 . /opt/stack/vm/scripts/lib.sh
 TODAY=$(today)
 MARKER=$STATE_DIR/day_done_$TODAY
-WAIT=${DAY_END_WAIT_MINUTES:-60}
+WAIT=${WAIT_OVERRIDE:-${DAY_END_WAIT_MINUTES:-60}}
 B=gs://$DATA_BUCKET
 ok() { echo "✅"; }
 r_ledger="–"; r_outcomes="–"; r_db="❌"; r_oa="–"
@@ -64,7 +68,10 @@ docker image prune -f >/dev/null 2>&1
 [ "$(TZ=$TZ_NAME date +%u)" = 5 ] && docker builder prune -f --filter until=168h >/dev/null 2>&1
 
 stay=""
-[ -f "$NO_AUTO_STOP" ] && stay=$'\n'"🟡 Stay-on marker present: VM stays ON (billing continues)."
+if [ -z "$STOP_LABEL" ]; then
+  [ -f "$NO_AUTO_STOP" ] && stay=$'\n'"🟡 Stay-on marker present: VM stays ON (billing continues)."
+  force_active && stay=$'\n'"🛠️ Maintenance session (/start force) running: VM stays ON until its auto-stop."
+fi
 tg "🌙 Day-end $TODAY $(now_hm)
 Ledger marker: $r_marker
 Ledger → bucket: $r_ledger
@@ -74,7 +81,10 @@ OpenAlgo DB → bucket: $r_oa
 Disk: boot $(disk_pct /)% · data $(disk_pct "$DATA")%$stay"
 status_put day_end "marker=$([ -f "$MARKER" ] && echo yes || echo no) ledger=$r_ledger db=$r_db"
 
-if [ -f "$NO_AUTO_STOP" ]; then log "$NO_AUTO_STOP exists: staying on"; exit 0; fi
+if [ -z "$STOP_LABEL" ]; then
+  if [ -f "$NO_AUTO_STOP" ]; then log "$NO_AUTO_STOP exists: staying on"; exit 0; fi
+  if force_active; then log "maintenance session active: staying on"; exit 0; fi
+fi
 log "powering off"
-echo "day-end" > $STOP_REASON
+echo "${STOP_LABEL:-day-end}" > $STOP_REASON
 systemctl poweroff

@@ -17,7 +17,7 @@ variable "zone" {
 variable "name" {
   description = "Base name for the VM and related resources. Also the Tailscale host name."
   type        = string
-  default     = "paper-trader"
+  default     = "trade-sniper-vm"
 }
 
 variable "machine_type" {
@@ -175,4 +175,50 @@ variable "budget_currency" {
   description = "Currency of the billing account (INR or USD...). Must match the billing account."
   type        = string
   default     = "INR"
+}
+
+# ------------------------------------------------------------------ control bot (monitoring.tf)
+
+variable "start_window_open" {
+  description = "HH:MM: on trading days the control bot's /start works from this time until 15:30 (earlier needs /start force)."
+  type        = string
+  default     = "06:00"
+}
+
+variable "autostop_warn_minutes" {
+  description = "Minutes before an /autostop or a maintenance auto-stop that the warning (with buttons) is sent."
+  type        = number
+  default     = 5
+}
+
+variable "force_autostop_hours" {
+  description = "/start force (maintenance): auto-stop after this many hours."
+  type        = number
+  default     = 2
+}
+
+variable "force_max_hours" {
+  description = "/start force: the +1 h button can extend the session up to this many hours."
+  type        = number
+  default     = 6
+}
+
+variable "vm_hourly_inr" {
+  description = "Rough VM cost per hour in rupees (e2-standard-2 Mumbai + disks), only for the bot's cost hint."
+  type        = number
+  default     = 8
+}
+
+# ------------------------------------------------------------------ GitHub deploys (github.tf)
+
+variable "github_repo" {
+  description = "owner/name of the GitHub repository whose deploy workflow may publish releases. \"\" = no GitHub access (publish with deploy/release/publish.py from your PC)."
+  type        = string
+  default     = "instigateideas/trade-sniper"
+}
+
+variable "github_branch" {
+  description = "Only workflow runs on this branch can publish."
+  type        = string
+  default     = "master"
 }

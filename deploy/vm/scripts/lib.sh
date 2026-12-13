@@ -90,5 +90,8 @@ bad_containers() {
 # Use % of the filesystem holding PATH.
 disk_pct() { df -P "$1" 2>/dev/null | awk 'NR==2 {gsub("%","",$5); print $5}'; }
 
+# Maintenance session started with the control bot's /start force (instance metadata, read live)?
+force_active() { python3 "$STACK_DIR/vm/agent/agent.py" force-active 2>/dev/null; }
+
 # compose project of /opt/stack/vm
 stack() { docker compose -f "$STACK_DIR/vm/docker-compose.yml" "$@"; }

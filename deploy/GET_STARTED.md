@@ -71,16 +71,17 @@ terraform init
 ```powershell
 terraform plan
 ```
-Read the plan: about 45 resources (APIs, the VM's own network and firewall, two buckets, deploy bucket and
-the zips, four empty secrets, service accounts, VM, data disk, schedules, and the off-VM monitor: one Cloud
-Function and three Cloud Scheduler jobs). Nothing should be **destroyed**. Then:
+Read the plan: about 75 resources (APIs, the VM's own network and firewall, the data, external-calls and
+deploy buckets, five empty secrets, service accounts, VM, data disk, schedules, the off-VM monitor and control
+bot: two Cloud Functions, three Cloud Scheduler jobs, a Pub/Sub topic, and the GitHub login for deploys).
+Nothing should be **destroyed**. Then:
 ```powershell
 terraform apply
 ```
 Type `yes`. It takes 3–5 minutes.
 
-What happens next on its own: the VM boots once. It has no secrets and no holiday file yet, and today is a
-weekend, so it installs Docker and Tailscale, sees "not a trading day" and **powers itself off**. That's expected.
+What happens next on its own: the VM boots once. No code release exists yet (B3), so it installs Docker
+and Tailscale and **powers itself off**. That's expected.
 No Telegram messages yet: the bot token is in the `tradelog-env` secret, added in Part D. The monitor's
 Cloud Function build takes a few minutes of the apply.
 
@@ -88,6 +89,33 @@ Save the outputs (they have your real names filled in):
 ```powershell
 terraform output
 ```
+### B3. Publish the code from GitHub (master)
+The VM runs exactly what is on `master`. GitHub Actions packs it and publishes it to the deploy bucket; the VM
+installs it at its **next boot** (06:45 on trading days). A running VM is never changed during the day.
+
+1. **Get the code onto master** (once): commit the work, push the branch, open a PR, merge it.
+2. **Protect master**: GitHub → Settings → Branches → add a rule for `master`: require a pull request and the
+   **CI / checks** status check. From then on every change goes through a PR whose tests passed.
+3. **Tell the workflow where to publish.** The values come from:
+   ```powershell
+   terraform output github_actions
+   ```
+   GitHub → Settings → Secrets and variables → Actions → **Variables** tab → add `GCP_WIF_PROVIDER`,
+   `GCP_DEPLOY_SA`, `DEPLOY_BUCKET`. They are not secret; there is no key: GitHub logs in to Google with a
+   short-lived token that only `master` of this repository can get, and it can only write to the deploy bucket.
+4. **First publish:** GitHub → Actions → **Deploy** → **Run workflow** (branch `master`). About 3 minutes:
+   tests, then the three zips go to `gs://<deploy bucket>/releases/<commit>/` and `releases/current` points at it.
+
+Check:
+```powershell
+gcloud storage cat "gs://trade-sniper-trade-sniper-vm-deploy/releases/current"
+```
+→ the commit hash of master. Until a release exists the VM powers off right after booting.
+
+From now on: **merge a PR into master → it's live the next morning.** The "VM up" message shows
+`Code: master@<commit> (<date>) <subject>`, and "new code deployed" in its notes on the morning it changed.
+Rollback: Actions → Deploy → Run workflow → `rollback_to` = an earlier commit (list them with
+`python deploy\release\publish.py --bucket <deploy bucket> --list`), or revert the PR.
 
 ## Part C. Kite, Telegram, Tailscale
 
@@ -119,6 +147,14 @@ Use your existing tradelog bot (token + chat id from your local `tradelog\.env`)
 
 **Stop the tradelog on your PC before the VM starts** (from the `tradelog` folder: `docker compose down`).
 Two copies reading the same bot fight over its messages, and you'd miss approvals.
+
+### C3b. A second bot for VM control (/start, /stop, /autostop, /status)
+In Telegram, open **@BotFather** → `/newbot` → name it e.g. *trade-sniper control* → copy the token.
+Save it as `control_bot_token.txt` in `$HOME\stack-secrets` (D1). Then open the new bot and press **Start**
+once (a bot can't message you before you do). It uses the same `TELEGRAM_CHAT_ID`, and only answers that chat.
+
+Why a second bot: tradelog's bot polls Telegram from the VM, and a bot can't poll and use a webhook at the same
+time. The control bot is a Cloud Function, so it works while the VM is off (that's how `/start` can start it).
 
 ## Part D. Secrets and data
 
@@ -192,8 +228,17 @@ gcloud secrets versions add watchlist-env --data-file=watchlist.env
 gcloud secrets versions add tailscale-authkey --data-file=tskey.txt
 ```
 ```powershell
-Remove-Item tskey.txt
+gcloud secrets versions add control-bot-token --data-file=control_bot_token.txt
 ```
+```powershell
+Remove-Item tskey.txt, control_bot_token.txt
+```
+Register the control bot's webhook (once; again only if you change its token):
+```powershell
+gcloud functions call trade-sniper-vm-monitor --gen2 --region asia-south1 --data '{\"action\":\"set_webhook\"}'
+```
+→ `setWebhook: Webhook was set`. Send `/help` to the control bot: it answers with the command list.
+
 Keep the three `.env` files somewhere safe (a password manager is best): you edit and re-add them later.
 Terraform never sees these values.
 
@@ -320,14 +365,23 @@ gcloud scheduler jobs run trade-sniper-vm-monitor-evening --location asia-south1
 That proves the function, its permissions and the Telegram token work. Logs:
 `gcloud functions logs read trade-sniper-vm-monitor --region asia-south1 --gen2 --limit 20`.
 
+### E6c. Test the control bot
+Send these to the **control bot**:
+- `/status` → VM 🟢 running, today's progress, then a second message from the VM agent (Kite, OpenAlgo login,
+  Analyzer, live paper plans, executor). The second one proves Pub/Sub and the agent work.
+- `/autostop` → buttons with quick times. Don't pick one now; `/autostop off` if you did.
+- `/stop` → "Checking paper plans…", then either it stops at once (nothing open, day closed) or asks
+  **Day-end & stop / Stop anyway / Cancel**. Press **Cancel** for now (you stop it in E7).
+If the second `/status` message never comes: `sudo journalctl -u stack-agent -n 50` on the VM.
+
 ### E7. Stop the VM and remove the marker
 ```powershell
 gcloud storage rm "gs://$B/control/no-auto-stop"
 ```
-```powershell
-gcloud compute instances stop trade-sniper-vm --zone asia-south1-a
-```
-Telegram: **🔴/⚠️ VM stopping** with the reason (here "manual stop").
+Then `/stop` to the control bot → **Stop anyway** (or `gcloud compute instances stop trade-sniper-vm --zone asia-south1-a`).
+Telegram: **🔴 VM stopping** with the reason ("telegram /stop"; a gcloud stop shows ⚠️ "manual stop").
+Next time on a weekend use `/start force` instead of the marker: it skips the holiday power-off and stops
+itself after 2 h (warning first, **+1 h** button).
 **Don't forget this**: the 17:30 automatic stop runs Mon–Fri only, so a VM started on a weekend stays on
 (and costs money) until you stop it; the 18:00 monitor check reminds you every evening while it runs.
 The marker must be gone before Monday, or the VM won't power off by itself.
@@ -374,9 +428,17 @@ calls that day; the flow is still tested end to end.
 |---|---|
 | SSH in | `gcloud compute ssh trade-sniper-vm --zone asia-south1-a --tunnel-through-iap` |
 | App logs | on the VM: `sudo stack logs -f backend` (or `openalgo`) |
-| Apply new code or secrets now | `gcloud compute ssh trade-sniper-vm --zone asia-south1-a --tunnel-through-iap --command "sudo google_metadata_script_runner startup"` (after `terraform apply` for code) |
+| Ship a code change | PR into `master` → merged → Deploy workflow publishes → live at the **next morning's boot** |
+| Roll back the code | Actions → Deploy → Run workflow → `rollback_to` = earlier commit (live at the next boot) |
+| Which code is live / published | "VM up" message `Code:` line · `gcloud storage cat gs://<deploy bucket>/releases/current` |
+| Apply new secrets now (or a new release on a VM kept on) | `gcloud compute ssh trade-sniper-vm --zone asia-south1-a --tunnel-through-iap --command "sudo google_metadata_script_runner startup"` (outside market hours) |
+| Change the infrastructure or the startup script | `terraform apply` from your PC (`deploy/terraform`, `deploy/monitor`); code is not part of it any more |
 | Keep it on today | upload the `control/no-auto-stop` marker (Part E), start the VM; remove the marker after |
-| Stop it now | `gcloud compute instances stop trade-sniper-vm --zone asia-south1-a` |
+| Start it (trading day, 06:00–15:30) | `/start` to the control bot |
+| Start it for maintenance (holiday, weekend, night) | `/start force` → **Yes, start**; auto-stops after 2 h (+1 h button, up to 6 h) |
+| Stop it now | `/stop` to the control bot (checks open paper positions and the ledger first) or `gcloud compute instances stop trade-sniper-vm --zone asia-south1-a` |
+| Stop it early today, at a set time | `/autostop 14:25` (one-time; warning 5 min before with Postpone/Cancel; runs a short day-end first). `/autostop off` |
+| See everything at once | `/status` to the control bot |
 | Pause everything for a while | stop the VM; in the console remove the instance schedule from it (or `terraform apply` after setting `start_schedule` to a date that never comes); the disk and buckets keep everything |
 
 ## Troubleshooting
