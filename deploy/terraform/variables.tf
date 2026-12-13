@@ -212,9 +212,15 @@ variable "vm_hourly_inr" {
 # ------------------------------------------------------------------ GitHub deploys (github.tf)
 
 variable "github_repo" {
-  description = "owner/name of the GitHub repository whose deploy workflow may publish releases. \"\" = no GitHub access (publish with deploy/release/publish.py from your PC)."
+  description = "owner/name of the GitHub repository (shown in descriptions only; access is checked by github_repo_id)."
   type        = string
-  default     = "instigateideas/trade-sniper"
+  default     = "Cognikrafts/trade-sniper"
+}
+
+variable "github_repo_id" {
+  description = "Numeric ID of that repository, which never changes on rename/transfer: https://api.github.com/repos/<owner>/<name> -> \"id\". \"\" = no GitHub access (publish with deploy/release/publish.py from your PC)."
+  type        = string
+  default     = "1468220680"
 }
 
 variable "github_branch" {
