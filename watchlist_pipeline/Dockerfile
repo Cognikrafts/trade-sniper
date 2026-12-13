@@ -8,7 +8,11 @@ ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 TZ=Asia/Kolkata \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
+# libatomic1: Playwright's bundled Node needs it just to start, before `--with-deps` can install the
+# browser's own libraries; the slim image doesn't ship it ("libatomic.so.1: cannot open shared object file").
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libatomic1 \
+ && pip install --no-cache-dir -r requirements.txt \
  && python -m playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
 
