@@ -22,19 +22,21 @@ locals {
     for f in fileset(local.monitor_dir, "*.{py,txt}") : f => "${local.monitor_dir}/${f}"
   }
   monitor_env = {
-    PROJECT_ID            = var.project_id
-    ZONE                  = var.zone
-    INSTANCE              = google_compute_instance.vm.name
-    TIMEZONE              = var.timezone
-    DATA_BUCKET           = google_storage_bucket.data.name
-    TELEGRAM_SECRET       = "tradelog-env"
-    CONTROL_BOT_SECRET    = "control-bot-token"
-    CONFIRM_SUCCESS       = tostring(var.monitor_confirm_success)
-    BUDGET_SUB            = local.billing == 1 ? google_pubsub_subscription.budget[0].id : ""
+    PROJECT_ID         = var.project_id
+    ZONE               = var.zone
+    INSTANCE           = google_compute_instance.vm.name
+    TIMEZONE           = var.timezone
+    DATA_BUCKET        = google_storage_bucket.data.name
+    TELEGRAM_SECRET    = "tradelog-env"
+    CONTROL_BOT_SECRET = "control-bot-token"
+    CONFIRM_SUCCESS    = tostring(var.monitor_confirm_success)
+    # IDs written out (not resource references) so the map is known at plan time. With a reference to a
+    # resource created in the same apply, the google provider fails with "inconsistent final plan".
+    BUDGET_SUB            = local.billing == 1 ? "projects/${var.project_id}/subscriptions/${var.name}-budget-pull" : ""
     BUDGET_AMOUNT         = tostring(var.budget_amount)
     BUDGET_CURRENCY       = var.budget_currency
     BILLING_WEEKDAY       = "Fri"
-    CMD_TOPIC             = local.monitor == 1 ? google_pubsub_topic.vm_cmd[0].id : ""
+    CMD_TOPIC             = local.monitor == 1 ? "projects/${var.project_id}/topics/${var.name}-vm-cmd" : ""
     START_WINDOW_OPEN     = var.start_window_open
     SCHEDULE_START_TIME   = local.schedule_start
     SCHEDULE_STOP_TIME    = local.fallback_stop_time
@@ -218,6 +220,8 @@ resource "google_cloudfunctions2_function" "monitor" {
     google_project_iam_member.monitor_compute,
     google_secret_manager_secret_iam_member.monitor_tg,
     google_storage_bucket_iam_member.monitor_data,
+    google_pubsub_topic.vm_cmd, # named in CMD_TOPIC / BUDGET_SUB (as text, see local.monitor_env)
+    google_pubsub_subscription.budget,
   ]
 }
 
@@ -256,6 +260,7 @@ resource "google_cloudfunctions2_function" "bot" {
     google_project_service.monitor,
     google_project_iam_member.monitor_build,
     google_secret_manager_secret_iam_member.monitor_tg,
+    google_pubsub_topic.vm_cmd,
   ]
 }
 
