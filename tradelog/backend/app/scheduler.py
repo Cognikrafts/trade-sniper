@@ -11,6 +11,7 @@
 """
 import logging
 import os
+import time
 from datetime import date
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -69,9 +70,11 @@ def heartbeat(result: dict | None = None):
 
 
 def heartbeat_age() -> float | None:
-    """Seconds since the last executor tick, or None if it never ran."""
+    """Seconds since the last executor tick, or None if it never ran.
+    Both sides are epoch seconds (file mtime vs time.time()), so the machine's timezone doesn't matter.
+    (now_ist() is naive IST; its .timestamp() would be read as local time and be 5.5 h off on a UTC host.)"""
     try:
-        return max(0.0, now_ist().timestamp() - os.path.getmtime(os.path.join(settings.state_dir, HEARTBEAT)))
+        return max(0.0, time.time() - os.path.getmtime(os.path.join(settings.state_dir, HEARTBEAT)))
     except OSError:
         return None
 
