@@ -1,0 +1,193 @@
+# pipeline.yaml - how the daily watchlist pipeline runs: where data lives, when it runs, which steps.
+#
+# Other config files in this folder (one per tool):
+#   tapetide.yaml   Tapetide API: shared connection + budget, fundamentals_fetch and technical_fetch settings
+#   scraper.yaml    nse_scraper.py (NSE pages to download)
+#   ranking.yaml    rank_stocks.py (weights / thresholds)
+#   news.yaml       news_fetch.py (NewsAPI)
+#   global.yaml     global_indices.py + macro_regime.py (world indices, market regime M)
+#
+# Paths: relative paths are relative to the watchlist_pipeline/ folder.
+# Every value can be overridden by an environment variable named in the comment (useful on Cloud Run).
+
+timezone: "Asia/Kolkata"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Storage
+#   local: everything stays in data_root on this machine.
+#   gcs:   the bucket is the source of truth. Each run pulls what it needs into data_root (a working cache),
+#          runs the steps, and pushes every new/changed file back after each step.
+# ---------------------------------------------------------------------------------------------------------------------
+storage:
+  mode: "local"                      # local | gcs                                     env: WATCHLIST_STORAGE_MODE
+  data_root: "./data"                # holds market_data/ (any folder; the default keeps it inside this repo, git-ignored)
+                                     #                                                 env: WATCHLIST_DATA_ROOT
+  gcs:
+    bucket: "your-bucket-name"       # env: WATCHLIST_GCS_BUCKET
+    prefix: ""                       # optional folder inside the bucket, e.g. "watchlist" -> gs://bucket/watchlist/market_data/...
+                                     # env: WATCHLIST_GCS_PREFIX
+    # What a run downloads before it starts. Paths are under market_data/.
+    # keep_days: only children whose name/path carries a date (YYYY-MM-DD or YYYYMMDD) within this many calendar
+    # days of the run date. No keep_days = everything under the path.
+    pull:
+      - {path: "reference/"}                          # EQUITY_L.csv, ind_*.csv, holidays/, peer_overrides.csv
+      - {path: "raw/tapetide/extras/"}                # extras cache (ttl by file time - times are preserved)
+      - {path: "raw/tapetide/usage_month.json"}
+      - {path: "raw/tapetide/", keep_days: 0}         # today's raw fundamentals cache (resume after a failure)
+      - {path: "raw/tapetide_price/", keep_days: 0}
+      - {path: "raw/newsapi/"}                        # news cache + usage counter
+      - {path: "market_context/"}                     # FII/DII + regime history (macro_regime)
+      - {path: "trade_model/"}                        # trade-plan journal, outcomes, backtest, calibration
+      - {path: "logs/"}                               # step logs are appended to, so bring the old ones back
+      - {path: "bhavcopy/nse/", keep_days: 1100}      # history_metrics uses ~3 years (downloaded once; the VM disk keeps it)
+      - {path: "bhavcopy/bse/", keep_days: 120}       # merge_bhavcopy uses only today's BSE file
+      - {path: "", keep_days: 10, dated_folders_only: true}   # recent market_data/<date>/ folders (corporate filings,
+                                                               # yesterday's ranking for the extras scope)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Trading calendar. Holiday files live in market_data/reference/holidays/ (one per year, any file name containing
+# the year, e.g. NSE_holidays_2027.csv). Columns: a date column (named date / Date / holiday_date ...) in any common
+# format (2027-01-26, 26-Jan-2027, 26/01/2027); other columns (Day, Description) are ignored.
+# Optional column "type": a row with type = "trading" marks a special weekend session (e.g. Muhurat / Budget day).
+# ---------------------------------------------------------------------------------------------------------------------
+calendar:
+  holidays_dir: "reference/holidays"     # under market_data/
+  # When the current year's holiday file is missing:  warn = run on every weekday (log a warning)
+  #                                                   fail = stop the run with an error
+  on_missing_year: "warn"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# One-time bhavcopy backfill. Runs when market_data/bhavcopy/_BOOTSTRAP_DONE does not exist (in GCS mode: in the
+# bucket). Safe to interrupt: the next run continues and only downloads files that are still missing.
+# ---------------------------------------------------------------------------------------------------------------------
+bootstrap:
+  enabled: true
+  years: 3
+  sources: ["nse", "bse"]
+  chunk_months: 1                        # download one month at a time and push it to GCS (progress survives a crash)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Waiting for today's bhavcopy (NSE publishes it in the evening). Checked after the bhavcopy step.
+# ---------------------------------------------------------------------------------------------------------------------
+bhavcopy_wait:
+  attempts: 6                            # total tries of the bhavcopy step
+  wait_minutes: 15                       # pause between tries
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Steps, in order. {date} = run date (YYYY-MM-DD). {config:<name>} = path of a rendered config:
+#   config:scraper  config:ranking  config:news  config:fundamentals  config:technical  config:selection  config:global
+# required: true  -> a failure stops the run.  false -> logged, the run continues.
+# success_if: outputs -> the step counts as ok when every `expect` file exists, even with a non-zero exit code.
+# Turn a step off with enabled: false.
+# ---------------------------------------------------------------------------------------------------------------------
+steps:
+  - name: nse_scraper
+    script: nse_scraper.py
+    args: ["--config", "{config:scraper}", "--headless", "--date", "{date}"]
+    required: false                      # build_universe still works from bhavcopy if some pages fail
+
+  - name: global_indices                # world indices (moneycontrol feed) for the market regime and X
+    script: global_indices.py
+    args: ["--config", "{config:global}", "--date", "{date}"]
+    required: false
+    expect: ["{date}/global/global_indices.csv"]
+
+  - name: bhavcopy
+    script: bhavcopy_downloader.py
+    args: ["--date", "{date}"]
+    required: true
+    expect: ["bhavcopy/nse/BhavCopy_NSE_CM_{ymd}.csv"]   # retried per bhavcopy_wait until this exists
+    success_if: outputs                  # today's NSE file is what matters; a BSE failure alone is only logged
+
+  - name: build_universe
+    script: build_universe.py
+    args: ["--date", "{date}"]
+    required: true
+    expect: ["{date}/universe.csv"]
+
+  - name: fundamentals_base
+    script: fundamentals_fetch.py
+    args: ["--config", "{config:fundamentals}", "--date", "{date}", "--no-extras"]
+    required: true
+    expect: ["{date}/fundamentals.csv"]
+
+  - name: merge_bhavcopy_base
+    script: merge_bhavcopy.py
+    args: ["--date", "{date}", "--min-turnover-cr", "10", "--series", "EQ", "BE", "--config", "{config:fundamentals}"]
+    required: true
+
+  - name: merge_reference_base
+    script: merge_reference.py
+    args: ["--date", "{date}", "--ipo-days", "540"]
+    required: true
+
+  - name: history_metrics              # 3-year bhavcopy: relative strength, risk, liquidity, own-history P/E
+    script: history_metrics.py
+    args: ["--date", "{date}"]
+    required: false                      # ranking still works without it (hm_* columns stay blank)
+    expect: ["{date}/history_metrics.csv"]
+
+  - name: rank_base
+    script: rank_stocks.py
+    args: ["--date", "{date}", "--config", "{config:ranking}"]
+    required: true
+    expect: ["{date}/fundamental_ranking.csv"]
+
+  # --- extras pass: extras for today's top N, then re-merge and re-rank ---
+  - name: fundamentals_extras
+    script: fundamentals_fetch.py
+    args: ["--config", "{config:fundamentals}", "--date", "{date}"]
+    required: false                      # if it fails, the baseline ranking above is still valid
+
+  - name: merge_bhavcopy_final
+    script: merge_bhavcopy.py
+    args: ["--date", "{date}", "--min-turnover-cr", "10", "--series", "EQ", "BE", "--config", "{config:fundamentals}"]
+    required: true
+
+  - name: merge_reference_final
+    script: merge_reference.py
+    args: ["--date", "{date}", "--ipo-days", "540"]
+    required: true
+
+  - name: rank_final
+    script: rank_stocks.py
+    args: ["--date", "{date}", "--config", "{config:ranking}"]
+    required: true
+
+  - name: technical
+    script: technical_fetch.py
+    args: ["--config", "{config:technical}", "--date", "{date}"]
+    required: true
+    expect: ["{date}/technical_ranking.csv"]
+
+  - name: merge_ranking
+    script: merge_ranking.py
+    args: ["--date", "{date}"]
+    required: true
+    expect: ["{date}/rank.csv"]
+
+  - name: news
+    script: news_fetch.py
+    args: ["--config", "{config:news}", "--date", "{date}"]
+    required: false
+
+  # --- market regime M from breadth (history_metrics), FII/DII (nse_scraper page fii_dii) and world indices ---
+  - name: macro_regime
+    script: macro_regime.py
+    args: ["--config", "{config:global}", "--date", "{date}"]
+    required: false                      # Stage 1 falls back to neutral weights without it
+    expect: ["{date}/market_regime_today.json"]
+
+  # --- critic_readme.md Stage 1: scoring equation -> Top 15 + Fresh list (config/selection.yaml) ---
+  - name: stage1_equation
+    script: stage1_equation.py
+    args: ["--date", "{date}", "--config", "{config:selection}", "--ranking-config", "{config:ranking}"]
+    required: true
+    expect: ["{date}/stage1_top15.csv", "{date}/stage1_pool.csv", "{date}/stage1_fresh.csv"]
+
+  # --- trade-plan agent: Entry / SL / T1 / T2 for Top 15 + Fresh, global-indices verdict, learning loop ---
+  - name: trade_plan
+    script: trade_plan.py
+    args: ["--date", "{date}", "--config", "{config:trade_plan}", "--technical-config", "{config:technical}"]
+    required: false                      # the shortlist is complete without it
+    expect: ["{date}/trade_plan.csv", "{date}/trade_plan.md"]

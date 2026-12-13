@@ -1,28 +1,45 @@
-# secrets - never commit
-*.tfvars
-!terraform.tfvars.example
-*deploy_key*
+# ---- secrets: never commit ------------------------------------------------
 .env
 *.env
-config.yaml
+!.env.example
+tskey.txt
+*.pem
+*.key
+credentials*.json
+service-account*.json
 
-# terraform
-.terraform/
-*.tfstate
-*.tfstate.*
-*.tfplan
-crash.log
-infra/.build/
-
-# runtime data
-data/
-*.sqlite
+# ---- data: lives on your PC and in the GCS bucket, not in git ----------------
+watchlist_pipeline/data/
+tradelog/backend/uploads/
+tradelog/backend/test_uploads/
 *.db
-pit*.csv
+*.sqlite
 
-# python
+# Terraform older codes
+infra/
+
+# ---- Python ------------------------------------------------------------------
 .venv/
 __pycache__/
-.pytest_cache/
-.ruff_cache/
 *.pyc
+.pytest_cache/
+
+# ---- Terraform (state and tfvars stay local) ---------------------------------
+.terraform/
+.build/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+crash.log
+
+# ---- Node / frontend build ---------------------------------------------------
+node_modules/
+dist/
+*.tsbuildinfo
+
+# ---- editors / OS / Office lock files ----------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+~$*

@@ -1,0 +1,8 @@
+[Unit]
+Description=Market-hours watchdog: containers, tradelog, executor heartbeat, OpenAlgo, disk
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/stack/vm/scripts/watchdog.sh
+TimeoutStartSec=4min

@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the watchlist pipeline (time overridden by Terraform: timer.d/schedule.conf)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:00:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

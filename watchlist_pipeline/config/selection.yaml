@@ -1,0 +1,150 @@
+# selection.yaml - Stage 1 scoring equation (critic_readme.md section 3): fixed rules, same result every run.
+#
+#   S_raw   = wQ*Q + wV*V + wG*G + wT*T + wN*N           (each pillar 0-100, ranked within sector)
+#   S_final = C * S_raw + (1 - C) * 50 - R
+#   Top 15  = sort by S_final (ties: higher Q, then symbol), sector cap, buffer rule
+#
+# Used by steps/stage1_equation.py. Change a number, rerun, compare: the inputs are files, so a rerun on the same
+# day gives the same result.
+
+top_n: 15
+
+# ---- 3.1 hard gates (pass/fail before scoring) -----------------------------------------------------------------------
+gates:
+  min_median_value_60d_cr: 10        # median daily traded value over 60 sessions (history_metrics), Rs crore
+  max_promoter_pledge_pct: 50        # % of promoter shares pledged
+  min_quarters: 4                    # quarters of results data
+  require_positive_eps: true         # trailing 12-month EPS, one-off adjusted (same basis as rank_stocks)
+  require_rank_eligible: true        # merge_bhavcopy eligibility (in NSE bhavcopy, allowed series, a company)
+  # Exchange surveillance: a stock on any of these lists fails the gate. nse_scraper.py (page 'surveillance') saves
+  # them daily to market_data/<date>/surveillance/. If the run date has none, the newest folder up to max_age_days
+  # old is used (shown as STALE in stage1_data_gaps.csv); older than that = gate NOT checked.
+  surveillance:
+    dir: "surveillance"
+    files: [asm_longterm.csv, asm_shortterm.csv, gsm.csv]
+    max_age_days: 5
+    band_cut_days: 30          # price-band cuts in this window are listed in band_cuts_recent (information only)
+
+# ---- 3.2 normalisation ---------------------------------------------------------------------------------------------
+normalise:
+  winsor: [5, 95]                    # cap at these percentiles (across stocks that passed the gates)
+  min_sector_size: 5                 # smaller sectors are ranked against all stocks that passed the gates
+  # "Unclassified" (no industry list matched) is ranked against all stocks, not as a sector of its own
+  universe_sectors: ["Unclassified"]
+
+# ---- 3.3 pillars -----------------------------------------------------------------------------------------------------
+valuation:
+  nonfinancial: {pe_hist: 0.35, pe_vs_peer: 0.30, peg: 0.20, ev_ebitda: 0.15}
+  high_debt_de: 1.0                  # D/E above this: EV/EBITDA weight -> 0.35, taken from PEG
+  high_debt: {pe_hist: 0.35, pe_vs_peer: 0.30, peg: 0.0, ev_ebitda: 0.35}
+  # Banks/NBFCs: P(ROE / P/B) replaces the P/E and EV/EBITDA terms
+  financial: {roe_pb: 0.80, peg: 0.20}
+  peg_neutral: 50                    # PEG score when growth is not positive (or PEG is missing)
+
+quality:
+  nonfinancial: [roe_3y, roce_3y, margin_slope_8q, de, de_change, cfo_pat_3y, promoter_change, pledge]
+  # GNPA / NNPA / NIM are not in the data yet (Tapetide has no bank metrics): banks use what exists
+  financial: [roe_3y, roce_3y, roa, promoter_change, pledge]
+
+growth: {rev_cagr_3y: 0.30, pat_cagr_3y: 0.30, pat_yoy_median_8q: 0.25, consistency_8q: 0.15}
+
+news:
+  half_life_days: 3                  # lambda = ln(2) / half_life
+  # No materiality field in the data: m_i is taken from the article's tags (highest wins), else `default`
+  materiality:
+    default: 0.3
+    regulatory_legal: 0.9
+    results: 0.8
+    order_win: 0.8
+    pledge_promoter: 0.8
+    rating_change: 0.7
+    management_change: 0.7
+    fund_raise_mna: 0.7
+    expansion_capex: 0.6
+    dividend_bonus_split: 0.4
+
+# ---- 3.4 combined score ----------------------------------------------------------------------------------------------
+# X = macro fit (section 3.10 below). Used when the regime file is missing or regime.enabled is false.
+weights: {Q: 0.23, V: 0.18, G: 0.18, T: 0.23, N: 0.08, X: 0.10}
+value_trap: {q_below: 35, v_cap: 50}
+missing_pillar_score: 50             # a pillar with no data at all counts as neutral (shown in pillar_notes)
+
+# ---- 3.5 data confidence C -------------------------------------------------------------------------------------------
+confidence:
+  floor: 0.4
+  src_floor: 0.5                     # c_src = max(0.5, 1 - |PE_a - PE_b| / mean); PE_b = Tapetide quote P/E
+  hist_base: 0.5                     # c_hist = min(1, 0.5 + 0.1 x years of P/E history)
+  hist_per_year: 0.1
+  oneoff: 0.85
+  ipo: 0.70
+  ipo_years: 3
+  fresh: 0.90
+  fresh_days: 120                    # latest results quarter ended more than this many days before the run date
+
+# ---- 3.6 risk penalty R (points, capped) -----------------------------------------------------------------------------
+risk:
+  cap: 25
+  falling: {points: 10, ret_3m_below: -15}          # price below 200-day average AND 3-month return below -15%
+  pledge: {points: 8, from: 20, to: 50}
+  large_selling: {points: 5, days: 30, min_net_sell_pct_of_shares: 0.25}   # bulk + block deals (no promoter flag in data)
+  results_soon: {points: 5, days: 7}
+  high_vol: {points: 5, top_pct: 10}               # 60-day volatility in the top 10% of the stocks scored
+  high_beta: {points: 5, min_beta: 1.2, regimes: [risk_off]}   # 1-year beta (history_metrics), only in these regimes
+
+# ---- 3.8 selection rules ---------------------------------------------------------------------------------------------
+selection:
+  max_per_sector: 3
+  uncapped_sectors: []               # e.g. ["Unclassified"] to stop the cap applying to stocks with no sector
+  buffer_keep_rank: 22               # a stock in the previous Top 15 stays unless it falls below this rank
+  buffer_entry_rank: 12              # a new stock enters only from inside this rank ...
+  fill_beyond_buffer: true           # ... unless slots would stay empty: then the next ranks fill them (marked "fill")
+
+# ---- 3.9 weights by market regime -------------------------------------------------------------------------------------
+# macro_regime.py writes market_data/<date>/market_regime_today.json: M (0-100) from breadth, FII/DII flows and world
+# indices, and an effective label that only switches after 2 sessions with the same raw label (config/global.yaml).
+# The weights below are picked by that effective label. Missing file -> `weights` above (= neutral).
+regime:
+  enabled: true
+  file: "market_regime_today.json"
+  weights:
+    risk_on:  {Q: 0.18, V: 0.14, G: 0.23, T: 0.27, N: 0.08, X: 0.10}
+    neutral:  {Q: 0.23, V: 0.18, G: 0.18, T: 0.23, N: 0.08, X: 0.10}
+    risk_off: {Q: 0.31, V: 0.22, G: 0.13, T: 0.14, N: 0.08, X: 0.12}
+
+# ---- 3.10 X: macro fit (per stock, 0-100) ----------------------------------------------------------------------------
+# A market-wide number is the same for every stock and cannot change the order, so X measures how well each stock
+# fits today's macro signal s = (M - 50) / 50 (raw daily M, -1..+1).
+macro_fit:
+  parts: {beta_fit: 0.40, global_link: 0.30, inst_flow: 0.30}
+  # beta_fit = 50 + s * (P(beta) - 50); P = percentile of 1-year beta among all gate-passing stocks (not by sector)
+  # global_link: sector -> world indices (keys of config/global.yaml indices). Score per index =
+  #   day_w * (50 + 50*clip(day% / day_full, -1, 1)) + week_w * (50 + 50*clip(week% / week_full, -1, 1)), averaged.
+  #   Sectors not listed use the regime's overall global sub-score.
+  global_link:
+    day_full_scale_pct: 2.0
+    week_full_scale_pct: 4.0
+    blend: {day: 0.4, week: 0.6}
+    sector_map:
+      "Information Technology": [nasdaq, sp500]
+      "Healthcare": [sp500]
+      "Metals & Mining": [hang_seng, shanghai]
+      "Automobile and Auto Components": [nikkei, kospi]
+      "Chemicals": [shanghai, hang_seng]
+      "Textiles": [sp500]
+      "Capital Goods": [sp500, dax]
+  # inst_flow = a * P(FII holding change last quarter) + (1 - a) * P(DII holding change); a follows the side that
+  # is buying the market now: FII 20-session net cash flow > 0 -> fii_weight_when_fii_buying, else ..._selling.
+  inst_flow:
+    fii_weight_when_fii_buying: 0.6
+    fii_weight_when_fii_selling: 0.4
+
+# ---- 3.11 Fresh list: today's movers next to the (stable) Top 15 -----------------------------------------------------
+# stage1_fresh.csv: gate-passing stocks NOT in the Top 15, within max_rank, whose S_final rose most over
+# lookback_sessions (earlier stage1_scores.csv files). A stock shown in the last cooldown_sessions Fresh lists is skipped.
+# Fewer than 2 earlier score files: ranks 16..max_rank by T + N (reason "no history yet").
+fresh:
+  n: 5
+  max_rank: 40
+  lookback_sessions: 5
+  cooldown_sessions: 3
+  max_per_sector: 2

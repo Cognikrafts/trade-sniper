@@ -1,0 +1,282 @@
+#!/bin/bash
+# Rendered by Terraform into the VM's startup-script metadata. GCE runs it as root on EVERY boot,
+# so each trading morning also deploys the latest bundles and secrets you applied.
+# Log:  sudo journalctl -u google-startup-scripts -b
+# Ends with a "VM up" Telegram report (scripts/vm-up.sh); problems found on the way are listed in it.
+# (Template: write bash variables as $NAME without braces; brace form is read by Terraform.)
+set -uo pipefail
+STACK=/opt/stack
+DATA=/srv/data
+DEV=${data_device}
+DATA_BUCKET=${data_bucket}
+EXTERNAL_BUCKET=${external}
+NOTES=/run/stack-boot-notes
+log() { echo "[startup] $*"; }
+note() { log "$*"; echo "$*" >> $NOTES; } # also shown in the "VM up" message
+rm -f $NOTES /run/stack-boot-done
+
+# Telegram before lib.sh is (re)deployed: use the copy from the previous boot if there is one.
+tg() { log "telegram not available yet: $*"; }
+[ -r $STACK/vm/scripts/lib.sh ] && . $STACK/vm/scripts/lib.sh
+
+timedatectl set-timezone ${timezone} || true
+
+# ---- 1. data disk -> /srv/data ------------------------------------------------
+mkdir -p $DATA
+if ! blkid "$DEV" >/dev/null 2>&1; then
+  log "formatting new data disk $DEV"
+  mkfs.ext4 -q -m 0 -F -E lazy_itable_init=0,discard "$DEV"
+fi
+grep -q "$DEV" /etc/fstab || echo "$DEV $DATA ext4 discard,defaults,nofail 0 2" >> /etc/fstab
+if ! { mountpoint -q $DATA || mount $DATA; }; then
+  log "cannot mount data disk"
+  tg "🚨 VM boot FAILED: data disk $DEV cannot be mounted. Nothing is running. Check: sudo journalctl -u google-startup-scripts -b"
+  exit 1
+fi
+mkdir -p $DATA/tradelog/postgres $DATA/tradelog/backups $DATA/tradelog/uploads $DATA/tradelog/imports \
+  $DATA/tradelog/state $DATA/tradelog/ledger \
+  $DATA/openalgo/db $DATA/openalgo/log $DATA/openalgo/strategies $DATA/openalgo/keys $DATA/openalgo/tmp \
+  $DATA/watchlist/market_data/reference $DATA/tailscale
+chown -R 1000:1000 $DATA/openalgo # the OpenAlgo image runs as uid 1000
+
+# ---- 2. packages (first boot only) ------------------------------------------
+# Docker logs rotate (json-file, 3 x 20 MB per container) so months of logs cannot fill the boot disk.
+mkdir -p /etc/docker
+DAEMON_JSON='{"log-driver": "json-file", "log-opts": {"max-size": "20m", "max-file": "3"}}'
+if [ "$(cat /etc/docker/daemon.json 2>/dev/null)" != "$DAEMON_JSON" ]; then
+  echo "$DAEMON_JSON" > /etc/docker/daemon.json
+  systemctl is-active --quiet docker && systemctl restart docker # applies to containers created from now on
+fi
+if ! command -v docker >/dev/null 2>&1; then
+  log "installing Docker"
+  apt-get update -q
+  apt-get install -y -q ca-certificates curl unzip rsync unattended-upgrades
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  . /etc/os-release
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" \
+    > /etc/apt/sources.list.d/docker.list
+  apt-get update -q
+  apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  systemctl enable --now docker
+  note "first boot: Docker installed"
+fi
+command -v unzip >/dev/null 2>&1 || apt-get install -y -q unzip
+command -v rsync >/dev/null 2>&1 || apt-get install -y -q rsync
+command -v tailscale >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sh
+
+if [ ! -f /swapfile ]; then # headroom for the pipeline (Chromium) and the frontend build
+  fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null
+  echo "/swapfile none swap sw 0 0" >> /etc/fstab
+fi
+swapon -a || true
+
+# ---- 3. bundles -> /opt/stack/{tradelog,watchlist_pipeline,vm} ---------------
+# deploy_bundle <uri> <folder> [rsync excludes...]: unpack, then mirror into the folder
+# (files removed from the repo disappear on the VM; the excludes are kept).
+# A bundle whose zip did not change since the last boot is left alone (CHANGED lists the ones that did).
+CHANGED=""
+deploy_bundle() {
+  local uri=$1 name=$2 tmp stage sum
+  shift 2
+  tmp=$(mktemp -d)
+  stage=$tmp/stage
+  mkdir -p "$stage" $STACK/$name
+  if gcloud storage cp "$uri" "$tmp/b.zip" --quiet; then
+    sum=$(md5sum "$tmp/b.zip" | cut -d' ' -f1)
+    if [ "$sum" = "$(cat $STACK/.$name.md5 2>/dev/null)" ]; then
+      log "$name unchanged"
+    elif unzip -o -q "$tmp/b.zip" -d "$stage"; then
+      rsync -a --delete "$@" "$stage/" $STACK/$name/
+      echo "$sum" > $STACK/.$name.md5
+      CHANGED="$CHANGED $name"
+      log "deployed $name"
+    else
+      note "could not unpack $name; kept the previous version"
+    fi
+  else
+    note "could not fetch $uri; kept the previous $name"
+  fi
+  rm -rf "$tmp"
+}
+deploy_bundle "${tradelog_uri}" tradelog --exclude=/data --exclude=/.env
+deploy_bundle "${pipeline_uri}" watchlist_pipeline
+deploy_bundle "${vm_uri}" vm --exclude='*.env' --exclude=/.env
+chmod +x $STACK/vm/scripts/*.sh $STACK/tradelog/scripts/*.sh 2>/dev/null || true
+[ -n "$CHANGED" ] && note "new code deployed:$CHANGED"
+
+# ---- 4. secrets -> env files ----------------------------------------------------
+# fetch_secret <name> <dest> <mode> <owner>: keeps the old file if the secret has no value yet.
+fetch_secret() {
+  local tmp
+  tmp=$(mktemp)
+  if gcloud secrets versions access latest --secret="$1" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    install -m "$3" -o "$4" -g "$4" "$tmp" "$2"
+  else
+    note "secret $1 has no value yet: add it (see README), then rerun this script"
+  fi
+  rm -f "$tmp"
+  [ -s "$2" ]
+}
+VM=$STACK/vm
+fetch_secret tradelog-env $VM/tradelog.env.base 600 root || true
+fetch_secret openalgo-env $VM/openalgo.env 600 1000 || true
+fetch_secret watchlist-env $VM/watchlist.env 600 root || true
+for f in openalgo.env watchlist.env; do [ -e $VM/$f ] || install -m 600 /dev/null $VM/$f; done
+
+# tradelog.env = the secret + what Terraform knows (bucket names, OpenAlgo image).
+# Compose reads it as .env too, for the variable references in docker-compose.yml.
+if [ -s $VM/tradelog.env.base ]; then
+  {
+    cat $VM/tradelog.env.base
+    echo
+    echo "# --- added by the startup script (from Terraform) ---"
+    echo "WATCHLIST_GCS_BUCKET=$DATA_BUCKET"
+    echo "EXTERNAL_CALLS_BUCKET=$EXTERNAL_BUCKET"
+    echo "OPENALGO_IMAGE=${openalgo_image}"
+  } > $VM/tradelog.env.new
+  if ! cmp -s $VM/tradelog.env.new $VM/tradelog.env; then CHANGED="$CHANGED secrets"; fi
+  install -m 600 $VM/tradelog.env.new $VM/tradelog.env
+  rm -f $VM/tradelog.env.new
+fi
+ln -sfn $VM/tradelog.env $VM/.env
+ln -sfn $VM/tradelog.env $STACK/tradelog/.env
+ln -sfn $DATA/tradelog $STACK/tradelog/data # tradelog's own scripts (backup-now.sh) use ./data
+
+cat > /etc/stack.conf <<'EOF'
+# written by the startup script
+TZ_NAME=${timezone}
+DATA_BUCKET=${data_bucket}
+EXTERNAL_CALLS_BUCKET=${external}
+DAY_END_WAIT_MINUTES=${wait_minutes}
+FALLBACK_STOP_TIME=${fallback_stop_time}
+WATCHDOG_STALE_SECONDS=${watchdog_stale_seconds}
+EOF
+
+# `stack` = docker compose for this project:  stack ps | stack logs -f backend
+cat > /usr/local/bin/stack <<'EOF'
+#!/bin/sh
+exec docker compose -f /opt/stack/vm/docker-compose.yml "$@"
+EOF
+chmod 755 /usr/local/bin/stack
+
+. $VM/scripts/lib.sh # the version just deployed (tg now uses the fresh tradelog.env)
+
+# ---- 5. holiday gate ---------------------------------------------------------------
+# Not a trading day -> Telegram note, power off. Touch /srv/data/.no-auto-stop to skip the gate and all power-offs.
+# The same from your PC, before starting the VM:  gcloud storage cp <any file> gs://<data bucket>/control/no-auto-stop
+# (delete that object to go back to normal; a marker created this way is removed again at the next boot).
+if gcloud storage ls "gs://$DATA_BUCKET/control/no-auto-stop" >/dev/null 2>&1; then
+  echo gcs > $DATA/.no-auto-stop
+  log "gs://$DATA_BUCKET/control/no-auto-stop exists: VM stays on"
+elif [ "$(cat $DATA/.no-auto-stop 2>/dev/null)" = "gcs" ]; then
+  rm -f $DATA/.no-auto-stop
+fi
+gcloud storage rsync --recursive "gs://$DATA_BUCKET/market_data/reference/" $MARKET_DATA/reference/ --quiet \
+  || note "could not sync reference/ from gs://$DATA_BUCKET/market_data/reference/"
+YEAR=$(TZ=${timezone} date +%Y)
+ls $MARKET_DATA/reference/holidays/*"$YEAR"* >/dev/null 2>&1 \
+  || note "🚨 no NSE holiday file for $YEAR: every weekday counts as a trading day. Upload NSE_holidays_$YEAR.csv to gs://$DATA_BUCKET/market_data/reference/holidays/"
+if [ "$(TZ=${timezone} date +%m)" = 12 ] && ! ls $MARKET_DATA/reference/holidays/*"$((YEAR + 1))"* >/dev/null 2>&1; then
+  note "NSE holiday file for $((YEAR + 1)) missing: upload NSE_holidays_$((YEAR + 1)).csv before 1 Jan"
+fi
+if [ -f $DATA/.no-auto-stop ]; then
+  note "🟡 stay-on marker present: holiday gate skipped"
+else
+  python3 $TRADING_DAY_PY --market-data $MARKET_DATA --date "$(today)"
+  rc=$?
+  if [ $rc -eq 1 ]; then
+    log "$(today) is not an NSE trading day: powering off"
+    tg "💤 $(today) is not an NSE trading day. Paper-trading VM powering off."
+    status_put holiday
+    echo "NSE holiday / not a trading day" > $STOP_REASON
+    systemctl poweroff
+    exit 0
+  elif [ $rc -ne 0 ]; then
+    note "⚠️ trading-day check failed (exit $rc): running as if it were a trading day"
+  fi
+fi
+
+# ---- 6. Tailscale: join, then serve the two UIs over HTTPS ---------------------------
+# Its state lives on the data disk (bind mount), so a rebuilt VM keeps the same tailnet name and URL
+# (and with it the Kite redirect URL).
+if ! mountpoint -q /var/lib/tailscale; then
+  systemctl stop tailscaled 2>/dev/null
+  if [ -z "$(ls -A $DATA/tailscale 2>/dev/null)" ] && [ -d /var/lib/tailscale ]; then
+    cp -a /var/lib/tailscale/. $DATA/tailscale/ 2>/dev/null
+  fi
+  mkdir -p /var/lib/tailscale
+  grep -q " /var/lib/tailscale " /etc/fstab || echo "$DATA/tailscale /var/lib/tailscale none bind,nofail 0 0" >> /etc/fstab
+  mount /var/lib/tailscale || note "could not bind-mount Tailscale state from the data disk"
+  systemctl start tailscaled
+  sleep 3
+fi
+if ! tailscale status >/dev/null 2>&1; then
+  if KEY=$(gcloud secrets versions access latest --secret=tailscale-authkey 2>/dev/null) && [ -n "$KEY" ]; then
+    tailscale up --authkey="$KEY" --hostname="${hostname}" && log "joined tailnet as ${hostname}" \
+      || note "tailscale up failed (auth key expired? make a new one and update secret tailscale-authkey)"
+  else
+    note "secret tailscale-authkey has no value yet: Tailscale not connected"
+  fi
+fi
+if tailscale status >/dev/null 2>&1; then
+  # OpenAlgo on :443 (Kite redirect https://<host>.<tailnet>.ts.net/zerodha/callback), tradelog on :8443
+  tailscale serve --bg --https=443 http://127.0.0.1:5000 || note "tailscale serve (OpenAlgo) failed: enable HTTPS in the tailnet admin console"
+  tailscale serve --bg --https=8443 http://127.0.0.1:8080 || note "tailscale serve (tradelog) failed"
+  TSNAME=$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null)
+  case "$TSNAME" in
+    ${hostname}.*) ;;
+    "") ;;
+    *) note "⚠️ Tailscale name is $TSNAME, not ${hostname}: remove the old '${hostname}' machine in the Tailscale admin, or the Kite redirect URL breaks" ;;
+  esac
+fi
+
+# ---- 7. timers (times come from Terraform) ----------------------------------------------
+for u in stack-pipeline stack-day-end stack-ready stack-watchdog; do
+  cp $VM/systemd/$u.service $VM/systemd/$u.timer /etc/systemd/system/
+  mkdir -p /etc/systemd/system/$u.timer.d
+done
+cat > /etc/systemd/system/stack-pipeline.timer.d/schedule.conf <<'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=Mon..Fri *-*-* ${pipeline_time}:00 ${timezone}
+EOF
+cat > /etc/systemd/system/stack-day-end.timer.d/schedule.conf <<'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=Mon..Fri *-*-* ${day_end_time}:00 ${timezone}
+EOF
+cat > /etc/systemd/system/stack-ready.timer.d/schedule.conf <<'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=Mon..Fri *-*-* ${ready_check_time}:00 ${timezone}
+EOF
+systemctl daemon-reload
+systemctl enable --now stack-pipeline.timer stack-day-end.timer stack-ready.timer stack-watchdog.timer
+
+# ---- 8. start the stack --------------------------------------------------------------------
+if [ -s $VM/tradelog.env ]; then
+  # rebuild images only when code changed (or on the first boot); otherwise start what is there
+  if [ -n "$CHANGED" ] || [ -z "$(docker images -q stack-backend 2>/dev/null)" ]; then
+    stack up -d --build --remove-orphans && log "stack running (rebuilt)" || note "🚨 stack up --build failed: sudo stack up -d --build"
+    stack --profile jobs build pipeline || note "pipeline image build failed (retried when the pipeline runs)"
+  else
+    stack up -d --remove-orphans && log "stack running" || note "🚨 stack up failed: sudo stack up -d"
+  fi
+  stack ps
+else
+  note "🚨 stack not started: secret tradelog-env has no value yet"
+fi
+touch /run/stack-boot-done
+
+# ---- 9. catch up a missed pipeline run (VM started late, or a slow first boot) -----------
+NOW=$(TZ=${timezone} date +%H:%M)
+if [ ! -f $STATE_DIR/plan_ready_$(today) ] && [[ "$NOW" > "${pipeline_time}" ]] && [[ "$NOW" < "14:30" ]] \
+  && ! systemctl is-active --quiet stack-pipeline.service; then
+  note "booted at $NOW, after the ${pipeline_time} pipeline time: started the pipeline now"
+  systemctl start --no-block stack-pipeline.service
+fi
+
+# ---- 10. "VM up" report ----------------------------------------------------------------------
+bash $VM/scripts/vm-up.sh || log "vm-up report failed"

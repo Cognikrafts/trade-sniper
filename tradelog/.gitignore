@@ -1,0 +1,13 @@
+.env
+data/postgres/*
+data/uploads/*
+data/backups/*
+data/imports/*
+data/state/*
+!data/**/.gitkeep
+node_modules
+dist
+__pycache__
+*.db
+data/ledger/*
+data/external_calls/*

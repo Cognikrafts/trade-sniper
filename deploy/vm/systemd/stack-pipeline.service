@@ -1,0 +1,10 @@
+[Unit]
+Description=Watchlist pipeline for the previous trading day
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/stack/vm/scripts/run-pipeline.sh
+# the pipeline has taken 41 min to 3 h 17 min
+TimeoutStartSec=6h

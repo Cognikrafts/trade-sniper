@@ -1,0 +1,11 @@
+[Unit]
+Description=Market-hours watchdog, every 5 minutes 09:15-15:35 Mon-Fri
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:15/5:00
+OnCalendar=Mon..Fri *-*-* 10,11,12,13,14:00/5:00
+OnCalendar=Mon..Fri *-*-* 15:00,05,10,15,20,25,30,35:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

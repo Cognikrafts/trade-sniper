@@ -1,0 +1,24 @@
+# Copy to terraform.tfvars and edit. Only project_id is required.
+project_id = "your-gcp-project-id"
+
+# region       = "asia-south1"
+# zone         = "asia-south1-a"
+# name         = "paper-trader"   # VM name and Tailscale host name
+# machine_type = "e2-standard-2"
+# boot_disk_gb = 30
+# data_disk_gb = 30
+
+# Times are in Asia/Kolkata (a trading day):
+#   06:45 start_schedule starts the VM; on an NSE holiday it powers itself off at boot
+#   07:00 pipeline_time: watchlist pipeline for the previous trading day
+#   15:50 day_end_poweroff_time: wait for the ledger, back up, push to GCS, power off
+#   17:30 stop_schedule: Google stops the VM only if it is somehow still running
+# Keep stop_schedule later than day_end_poweroff_time + day_end_wait_minutes.
+# start_schedule        = "45 6 * * 1-5"
+# stop_schedule         = "30 17 * * 1-5"
+# pipeline_time         = "07:00"
+# day_end_poweroff_time = "15:50"
+# day_end_wait_minutes  = 60
+
+# OpenAlgo image (Docker Hub marketcalls/openalgo, tags are commit hashes)
+# openalgo_image = "marketcalls/openalgo:9472095"

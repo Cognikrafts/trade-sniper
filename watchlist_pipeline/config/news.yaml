@@ -1,0 +1,47 @@
+# news_config.yaml - settings for news_fetch.py (NewsAPI.org, free "Developer" plan)
+newsapi:
+  base_url: "https://newsapi.org/v2"
+  key_env: "NEWSAPI_KEY"             # NAME of the environment variable (the key itself never goes in this file)
+  daily_limit: 100                   # free plan: 100 requests per day
+  reserve: 5                         # keep this many requests unused (retries, --discover, manual tests)
+  days: 29                           # look-back window. The free plan searches "up to a month old"; 29 avoids edge errors
+  language: "en"
+  page_size: 100                     # max articles per request (the free plan returns at most 100 results per query)
+  sort_by: "publishedAt"
+  timeout_s: 30
+  cache_hours: 72                    # a symbol fetched within this many hours is not fetched again (cache is free)
+  # Optional: only these publishers (comma-joined into the 'domains' parameter). Empty = all of NewsAPI's sources.
+  # Indian business sources usually give much cleaner hits for NSE stocks, but fewer articles.
+  domains: []
+  #  - economictimes.indiatimes.com
+  #  - moneycontrol.com
+  #  - livemint.com
+  #  - business-standard.com
+  #  - thehindubusinessline.com
+  #  - financialexpress.com
+
+# Search: "<company name>" AND (any of these words). The context words keep out unrelated hits
+# (e.g. a company whose name is also a common word).
+query_context: [shares, stock, NSE, BSE, Sensex, Nifty, results, profit, India, investors]
+
+# The API only returns articles (title, description, source, date, url) - no sentiment or other metrics.
+# Everything below is OUR OWN simple headline reading: keyword lists, not a language model. Treat it as a rough signal.
+positive_words: ['surge[sd]?', 'jumps?', 'jumped', 'rall(?:y|ies|ied)', 'gains?', 'gained', 'record', 'beats?', 'upgrade[sd]?',
+                 'bullish', 'wins?', 'bags?', 'secures?', 'strong', 'growth', 'rises?', 'rose', 'soars?', 'hikes?',
+                 'outperform', 'buy', 'approves?', 'profit (?:up|jumps?|rises?|surges?)', 'order']
+negative_words: ['falls?', 'fell', 'plunges?', 'slumps?', 'tumbles?', 'drops?', 'dropped', 'loss(?:es)?', 'downgrade[sd]?',
+                 'bearish', 'probe', 'fraud', 'penalty', 'penali[sz]ed', 'default(?:s|ed)?', 'resigns?', 'raid', 'ban(?:s|ned)?',
+                 'cuts?', 'weak', 'misses?', 'fine[sd]?', 'notice', 'declines?', 'sell', 'underperform', 'concern', 'warning']
+
+# event tags counted per stock (regex, case-insensitive, matched on title + description)
+event_patterns:
+  results: '\bq[1-4]\b|quarterly results?|net profit|earnings|\bresults?\b'
+  dividend_bonus_split: 'dividend|bonus (?:issue|shares?)|stock split|buy-?back'
+  order_win: '\bbags?\b|\bwins?\b|\bsecures?\b|order (?:worth|win|book)|contract'
+  rating_change: 'upgrade|downgrade|target price|initiates? coverage|brokerage|\brating\b'
+  management_change: 'resign|appoints?|steps? down|\bceo\b|managing director|\bmd\b'
+  fund_raise_mna: 'acqui(?:re|res|sition)|merger|stake (?:sale|buy)|\bqip\b|fund-?raise|preferential|\bipo\b'
+  regulatory_legal: '\bsebi\b|probe|raid|penalty|\bfine[sd]?\b|show-?cause|\bnclt\b|fraud|\bcourt\b|\bed\b|insolvency'
+  pledge_promoter: 'pledge|promoter (?:sells?|stake|selling)'
+  expansion_capex: 'capex|expansion|new plant|capacity|launch'
+risk_events: [regulatory_legal, pledge_promoter]      # tags that also appear in news_risk_flags

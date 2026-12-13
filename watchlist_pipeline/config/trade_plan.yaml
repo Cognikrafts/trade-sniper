@@ -1,0 +1,147 @@
+# trade_plan.yaml - Entry / SL / T1 / T2 for the Stage-1 picks (steps/trade_plan.py, steps/trade_feedback.py).
+# Ported from ml_factor/trade_levels_config.yaml. Bars come from the NSE bhavcopy history (split/bonus adjusted),
+# so every stock has ~3 years of bars and no API calls are needed.
+#
+# Trade rules (long-only swing trades):
+#   * Entry order (market / limit at support / buy-stop above resistance) valid for `entry_window_days`.
+#   * T1 must be EASY: only plans whose calibrated P(T1 before SL) >= min_p_t1 are allowed (target: >= 70% real hits).
+#   * At T1 sell half (rounded up). The stop on the rest then moves by `after_t1.mode`:
+#       breakeven  -> SL to entry: the rest can no longer lose
+#       t1         -> SL to T1: locks the T1 gain on the rest too
+#       trail      -> SL trails at (highest high since T1 - trail_atr x ATR), never below entry
+#       auto       -> whichever of the three earned the most R per trade in the backtest + live outcomes
+#   * The rest exits at T2, at that stop, or at the close after `horizon_days`.
+# Cost of a plan (R = entry - SL):  cost = -P(fill) x (E[R] - costs/R - risk_aversion x std[R] - penalties)
+
+paths:                                   # relative to market_data/
+  model_dir: trade_model                 # journal, outcomes, backtest, calibration, report (not dated: persists)
+  journal: trade_model/trade_journal.csv
+  outcomes: trade_model/trade_outcomes.csv
+  backtest: trade_model/trade_backtest.csv
+  calibration: trade_model/calibration.yaml
+  report: trade_model/feedback_report.md
+  paper_outcomes: trade_model/paper_outcomes.csv   # written by tradelog's paper executor (OpenAlgo sandbox)
+
+lists: [top15, fresh]                    # which Stage-1 lists get a plan (top15 = stage1_top15.csv, fresh = stage1_fresh.csv)
+
+bars:
+  max_sessions: 760                      # bhavcopy sessions loaded (~3 years)
+
+after_t1:
+  mode: auto                             # auto | breakeven | t1 | trail
+  default: breakeven                     # used by `auto` until the backtest has enough evidence
+  trail_atr: 2.0                         # trail distance for `trail`
+  min_samples: 200                       # completed trades needed before `auto` switches away from the default
+  min_edge_R: 0.01                       # ... and the winner must beat the default by at least this many R/trade
+
+model:
+  drift_coef_prior:
+    fundamental: 0.035
+    technical: 0.040
+    news: 0.025
+    red_flags: -0.004
+    downtrend: -0.030
+    below_sma200: -0.015
+    extension: -0.040
+  drift_ref: 0.10
+  fundamental_center: 50
+  fundamental_scale: 25
+  technical_center: 50
+  technical_scale: 40
+  confidence_floor: 0.5
+  extension_free_atr: 1.5
+
+news:
+  half_life_days: 7
+  title_boost: 1.5
+  shrink: 2.0
+  risk_flag_penalty: 0.15
+
+simulation:
+  horizon_days: 20
+  entry_window_days: 5
+  n_paths: 3000
+  history_bars: 250
+  jump_threshold: 0.35
+  vol_regime_clip: [0.7, 1.6]
+  seed: 42
+
+levels:
+  atr_period: 14
+  pivot_window: 3
+  pivot_lookback: 120
+  cluster_atr: 0.5
+  pullback_max_atr: 2.0
+  pullback_atr_steps: [0.5, 1.0]
+  breakout_max_atr: 1.0
+  entry_buffer_atr: 0.10
+  stop_buffer_atr: 0.25
+  stop_atr_steps: [1.0, 1.5, 2.0, 2.5, 3.0]
+  target_buffer_atr: 0.10
+  target_r_steps: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
+  target_atr_steps: [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
+  min_stop_atr: 0.8
+  min_risk_pct: 1.0
+  max_risk_pct: 9.0
+  min_p_t1: 0.70                         # HARD RULE (starting value; feedback raises it if real T1 hits fall short)
+  min_rr_t1: 0.35                        # T1 >= 0.35R: with no drift P(T1 before SL) <= 1/(1+0.35) = 74%; 0.5R caps it at 67%
+  min_t1_pct: 1.0
+  min_t1_t2_gap_r: 0.75
+  t1_exit_fraction: 0.5
+  tick_rules: [[250, 0.01], [1000000000, 0.05]]
+
+costs:
+  round_trip_pct: 0.30
+  risk_aversion: 0.10
+  results_gap_penalty_R: 0.20
+  min_p_t2: 0.10
+  reach_penalty_R: 2.0
+
+decision:
+  min_conviction: -0.05
+  min_score_R: 0.05
+  min_liquidity_cr: 5
+
+sizing:
+  capital: 1000000
+  risk_per_trade_pct: 1.0
+  max_position_pct: 20
+
+# ---- global indices / regime overlay: turns a plan into TAKE / TAKE_REDUCED / WAIT / SKIP ----------------------
+macro:
+  # market light from market_regime_today.json (macro_regime step)
+  green_at: 60                           # M >= this (or effective label risk_on) -> GREEN
+  red_at: 40                             # M <= this (or effective label risk_off) -> RED
+  size_mult: {GREEN: 1.0, AMBER: 0.75, RED: 0.5}
+  high_beta: 1.2                         # hm_beta_1y at or above this ...
+  high_beta_red_mult: 0.5                # ... gets this extra size multiplier on a RED day
+  weak_link_below: 35                    # stock's linked world index score (x_global_link) below this ...
+  weak_link_mult: 0.75                   # ... -> size x this
+  skip_size_below: 0.3                   # final size multiplier below this -> SKIP
+  # GIFT Nifty (pre-open hint for the next session), from global_indices.csv key gift_nifty
+  gift_gap_down_pct: -0.75               # at or below: no market orders at the open (convert to limit, wait 15 min)
+  gift_gap_up_pct: 0.75                  # at or above: don't chase; a max buy price is shown
+  max_chase_atr: 0.25                    # market buys: don't pay more than entry + this x ATR
+  wait_on_red_global: 20                 # global sub-score below this on a RED day -> WAIT one session
+
+# ---- feedback loop (trade_feedback.py) ---------------------------------------------------------------------------
+feedback:
+  target_t1_rate: 0.70                   # realised T1 hit rate we promise
+  min_p_t1_bounds: [0.65, 0.80]          # the auto-tuned min_p_t1 stays inside these
+  tune_min_samples: 150                  # actionable plans with a known result needed before tuning
+  tune_tolerance: 0.02                   # realised T1 < target - this -> raise min_p_t1 by tune_step_up
+  tune_step_up: 0.02
+  tune_step_down: 0.01                   # realised T1 > target + 0.05 -> lower min_p_t1 (more trades)
+  live_weight: 3.0                       # weight of a real outcome (journal replay or paper trade) vs a backtest row
+  regime_shrink: 100                     # per-regime Platt: n / (n + this) of the way from the global fit
+  regime_min_samples: 20                 # fewer filled plans in a regime -> that regime uses the global Platt
+  use_external_outcomes: false           # true = other brokers' paper calls also train the Platt fits
+  prior_strength: 1500
+  coef_bounds: [-0.15, 0.15]
+  platt_shrink: 300
+  vol_shrink: 300
+  vol_mult_bounds: [0.7, 1.5]
+  backtest_step: 10                      # a historical plan every N sessions per stock
+  backtest_min_bars: 250                 # first backtest date needs this many bars (SMA200 + vol history)
+  backtest_paths: 800
+  backtest_universe: [top15, fresh, pool]  # symbols to backtest, from the latest Stage-1 files

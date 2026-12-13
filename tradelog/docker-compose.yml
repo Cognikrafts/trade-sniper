@@ -1,0 +1,77 @@
+# TradeLog India - all data lives in ./data on YOUR machine (bind mounts),
+# so it survives `docker compose down`, `down -v`, image rebuilds and container deletion.
+name: tradelog
+
+services:
+  db:                                   # SQL sidecar
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: Asia/Kolkata
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+    # no ports published: only the backend can reach the database
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      UPLOAD_DIR: /data/uploads
+      IMPORT_DIR: /data/imports
+      STATE_DIR: /data/state
+      LEDGER_DIR: /data/ledger
+      EXTERNAL_CALLS_DIR: /data/external_calls
+      WATCHLIST_DIR: /watchlist
+      TZ: Asia/Kolkata
+    volumes:
+      - ./data/uploads:/data/uploads
+      - ./data/imports:/data/imports
+      - ./data/state:/data/state
+      - ./data/ledger:/data/ledger
+      - ./data/external_calls:/data/external_calls
+      # the pipeline's market_data folder (trade_plan.csv, reference/); read-only
+      - ${WATCHLIST_MARKET_DATA:-../watchlist_pipeline/data/market_data}:/watchlist:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8080}:80"          # the only port exposed to your network
+    depends_on: [backend]
+    networks: [internal]
+
+  backup:                               # backup sidecar: daily pg_dump to ./data/backups
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+      TZ: Asia/Kolkata
+    volumes:
+      - ./data/backups:/backups
+      - ./scripts/backup.sh:/backup.sh:ro
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal]
+
+networks:
+  internal:

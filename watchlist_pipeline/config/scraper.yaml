@@ -1,0 +1,192 @@
+# scraper_config.yaml - the one config for nse_scraper.py
+#   group: market     = daily market-data pages (explicit tabs -> fixed files)
+#   group: corporate  = corporate filings, EQUITY tab only (6 files, incl. pledged data)
+# Run one group with  --group market  or  --group corporate
+#
+# Two ways to describe a page:
+#   targets:   explicit list. Each target = which tab (matched by keyword in the tab label, or null for a page
+#              with no tabs) and which file to write. Use this when you want a fixed folder structure.
+#   all_tabs:  "download every tab". Each tab is saved as <dir>/<tab label>.csv. If the page shows no tabs, the
+#              default view is saved to default_file.
+# Paths are relative to  <root>/<date>/ .
+
+bases:                        # tried in turn on retries (domain + user-agent rotate together)
+  - "https://www.nseindia.in"
+  - "https://www.nseindia.com"
+
+root: "market_data"
+persistent_profile: false     # false (default) = fresh temporary Chrome profile per launch - the reliable choice.
+                              # true = keep cookies in profile_dir between runs (first launch only).
+profile_dir: "chrome_profile" # used only when persistent_profile is true
+
+browser:
+  channel: "chrome"           # use the installed Google Chrome; falls back to bundled Chromium
+  executable_path: null       # optional: full path to a browser binary
+  extra_args: []              # e.g. ["--no-sandbox"] inside containers
+
+timing:
+  attempts: 3                 # tries per page (new user agent + domain each time)
+  content_wait_s: 45          # wait for a Download button / table to appear
+  tab_wait_s: [3, 5]          # pause after each tab click (random in this range)
+  page_pause_s: [3, 6]        # pause between pages
+
+tabs:
+  max_label_len: 40
+  allow_href_tabs: false      # false = never click header/nav/footer items or real links (prevents leaving the page)
+  selectors:
+    - '[role="tab"]'
+    - ".nav-tabs a"
+    - ".nav-tabs li"
+    - ".tabs_boxes li"
+    - ".tabs-list li"
+    - "ul.nav li a"
+    - "[class*='tab' i] a"
+    - "[class*='tab' i] li"
+
+download:
+  timeout_s: 20
+  selectors:
+    - "a#download-csv"
+    - "a:has-text('Download (.csv)')"
+    - "button:has-text('Download (.csv)')"
+    - 'text=/download.*csv/i'
+    - "[id*='download' i]"
+    - "[class*='download' i]"
+    - "[title*='download' i]"
+    - "a:has-text('Download')"
+    - "button:has-text('Download')"
+    - 'text=/^\s*download\s*$/i'
+
+user_agents:
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+
+
+
+pages:
+  # ------------------------------------------------------------------ market data (fixed folder structure)
+  # Gainers / losers and 52-week high / low come from the JSON feeds behind the pages (no tab clicks). Clicking
+  # tabs saved the page's default view twice: until 2026-12-11 losers.csv was a copy of gainers.csv and
+  # 52_week_low.csv a copy of 52_week_high.csv, because the site menu items "Top 20 Gainers/ Losers" and
+  # "New 52 Week High/ Low" matched both keywords.
+  # Feed groups (records "<group>.data"): NIFTY (Nifty 50), BANKNIFTY, NIFTYNEXT50, FOSec (F&O stocks: liquid
+  # large + mid caps), SecGtr20 / SecLwr20 (price above / below Rs 20), allSec (all securities). 20 rows each.
+  # gainers.csv / losers.csv feed build_universe.py; the other files are kept for reference.
+  gainers_losers:
+    group: market
+    path: "/market-data/top-gainers-losers"
+    apis:
+      - {url: "/api/live-analysis-variations?index=gainers", records: "FOSec.data", out: "gainers.csv"}
+      - {url: "/api/live-analysis-variations?index=loosers", records: "FOSec.data", out: "losers.csv"}
+      - {url: "/api/live-analysis-variations?index=gainers", records: "NIFTY.data", out: "gainers_losers/gainers_nifty50.csv"}
+      - {url: "/api/live-analysis-variations?index=loosers", records: "NIFTY.data", out: "gainers_losers/losers_nifty50.csv"}
+      - {url: "/api/live-analysis-variations?index=gainers", records: "allSec.data", out: "gainers_losers/gainers_all.csv"}
+      - {url: "/api/live-analysis-variations?index=loosers", records: "allSec.data", out: "gainers_losers/losers_all.csv"}
+  most_active:
+    group: market
+    path: "/market-data/most-active-equities"
+    targets:
+      - {tabs: [main], out: "most_active/mainboard.csv"}
+      - {tabs: [sme], out: "most_active/sme.csv"}
+      - {tabs: [etf], out: "most_active/etf.csv"}
+      - {tabs: [price_spurt], out: "most_active/price_spurts.csv"}
+      - {tabs: [volume_spurt], out: "most_active/volume_spurts.csv"}
+  index_performance:
+    group: market
+    path: "/market-data/index-performances"
+    targets:
+      - {tabs: [broad], out: "index_performance/broad_market.csv"}
+      - {tabs: [sector], out: "index_performance/sectoral_indices.csv"}
+      - {tabs: [other], out: "index_performance/other_indices.csv"}
+      - {tabs: [fixed], out: "index_performance/fixed_income_indices.csv"}
+  upper_band_hitters:
+    group: market
+    path: "/market-data/upper-band-hitters"
+    targets: [{tabs: null, out: "upper_band_hitters.csv"}]
+  volume_gainers:
+    group: market
+    path: "/market-data/volume-gainers-spurts"
+    targets: [{tabs: null, out: "volume_gainers.csv"}]
+  52_week:
+    group: market
+    path: "/market-data/52-week-high-equity-market"
+    apis:
+      - {url: "/api/live-analysis-data-52weekhighstock", records: "", out: "52_week_high.csv"}
+      - {url: "/api/live-analysis-data-52weeklowstock", records: "", out: "52_week_low.csv"}
+  large_deals:
+    group: market
+    path: "/market-data/large-deals"
+    targets:
+      - {tabs: [bulk], out: "large_deals/bulk_deals.csv"}
+      - {tabs: [block], out: "large_deals/block_deals.csv"}
+      - {tabs: [short], out: "large_deals/short_selling.csv"}
+  advances:
+    group: market
+    path: "/market-data/advance"
+    targets: [{tabs: null, out: "advances.csv"}]
+  stocks_traded:
+    group: market
+    path: "/market-data/stocks-traded"
+    targets: [{tabs: null, out: "stocks_traded.csv"}]
+
+  # ------------------------------------------------------------------ surveillance (JSON feeds, no tabs)
+  # `apis`: the page is opened for cookies, then each url is fetched and its records saved as CSV.
+  # {from_dmy} / {to_dmy} = run date minus lookback_days / run date, as dd-mm-yyyy.
+  # ASM/GSM are CURRENT lists (what is under surveillance today): they must be fetched daily, and a past --date
+  # still gets today's list. Stage 1 reads market_data/<date>/surveillance/ for its ASM/GSM gate.
+  surveillance:
+    group: market
+    path: "/reports/price-band-changes"
+    apis:
+      - {url: "/api/reportASM", records: "longterm.data", out: "surveillance/asm_longterm.csv"}
+      - {url: "/api/reportASM", records: "shortterm.data", out: "surveillance/asm_shortterm.csv"}
+      - {url: "/api/reportGSM", records: "", out: "surveillance/gsm.csv"}
+      # Historical Surveillance Actions = price-band (circuit) changes, e.g. 20% -> 5%. Not ASM/GSM membership.
+      - {url: "/api/eqsurvactions?from_date={from_dmy}&to_date={to_dmy}", lookback_days: 90, records: "",
+         out: "surveillance/price_band_changes.csv"}
+
+  # ------------------------------------------------------------------ FII / DII cash-market flows (JSON feed)
+  # Latest session only (provisional, Rs crore): category, date, buyValue, sellValue, netValue.
+  # NSE publishes it in the evening; the row carries its own date, so macro_regime.py keys history on that date
+  # (an early run that still sees yesterday's numbers does not double-count).
+  fii_dii:
+    group: market
+    path: "/reports/fii-dii"
+    apis:
+      - {url: "/api/fiidiiTradeReact", records: "", out: "flows/fii_dii.csv"}
+
+  # ------------------------------------------------------------------ corporate filings: EQUITY tab only
+  # Each page: take the tab whose label contains "equit" (Equity / Equities) and save it as equity.csv.
+  # default_if_no_tabs: if the page shows no tabs at all, its default view is saved instead.
+  board_meetings:
+    group: corporate
+    path: "/companies-listing/corporate-filings-board-meetings"
+    targets:
+      - {tabs: [equit], out: "corporate_filings/board_meetings/equity.csv", default_if_no_tabs: true}
+  corporate_actions:
+    group: corporate
+    path: "/companies-listing/corporate-filings-actions"
+    targets:
+      - {tabs: [equit], out: "corporate_filings/corporate_actions/equity.csv", default_if_no_tabs: true}
+  event_calendar:
+    group: corporate
+    path: "/companies-listing/corporate-filings-event-calendar"
+    targets:
+      - {tabs: [equit], out: "corporate_filings/event_calendar/equity.csv", default_if_no_tabs: true}
+  financial_results:
+    group: corporate
+    path: "/companies-listing/corporate-filings-financial-results"
+    targets:
+      - {tabs: [equit], out: "corporate_filings/financial_results/equity.csv", default_if_no_tabs: true}
+  shareholding_pattern:
+    group: corporate
+    path: "/companies-listing/corporate-filings-shareholding-pattern"
+    targets:
+      - {tabs: [equit], out: "corporate_filings/shareholding_pattern/equity.csv", default_if_no_tabs: true}
+  pledged_data:
+    group: corporate
+    path: "/companies-listing/corporate-filings-pledged-data"
+    targets:
+      - {tabs: [equit], out: "corporate_filings/pledged_data/equity.csv", default_if_no_tabs: true}
