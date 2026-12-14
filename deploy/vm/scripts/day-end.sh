@@ -39,7 +39,8 @@ fi
 # 2. OpenAlgo's SQLite databases (stopped briefly so the copy is consistent)
 if [ -d "$DATA/openalgo/db" ]; then
   stack stop openalgo >/dev/null 2>&1
-  if tar -czf /tmp/openalgo_db.tgz -C "$DATA/openalgo" db keys 2>/dev/null &&
+  extra=""; [ -f "$DATA/openalgo/generated.env" ] && extra="generated.env" # FERNET_SALT etc.: needed to read db/
+  if tar -czf /tmp/openalgo_db.tgz -C "$DATA/openalgo" db keys $extra 2>/dev/null &&
      gcloud storage cp /tmp/openalgo_db.tgz "$B/backups/$TODAY/openalgo_db.tgz" --quiet; then
     r_oa=$(ok)
   else

@@ -170,7 +170,7 @@ sh tradelog/scripts/gen-secrets.sh
 ```
 It prints `POSTGRES_PASSWORD`, `JWT_SECRET` and `FERNET_KEY`. For OpenAlgo's two keys, run in PowerShell:
 ```powershell
-..\.venv\Scripts\python.exe -c "import secrets; print('APP_KEY', secrets.token_hex(32)); print('API_KEY_PEPPER', secrets.token_hex(32))"
+..\.venv\Scripts\python.exe -c "import secrets; print('APP_KEY', secrets.token_hex(32)); print('API_KEY_PEPPER', secrets.token_hex(32)); print('FERNET_SALT', secrets.token_hex(16))"
 ```
 (from the `trade-sniper\watchlist_pipeline` folder).
 
@@ -202,10 +202,14 @@ REDIRECT_URL = 'https://trade-sniper-vm.tail1234.ts.net/zerodha/callback'
 HOST_SERVER = 'https://trade-sniper-vm.tail1234.ts.net'
 APP_KEY = '<generated>'
 API_KEY_PEPPER = '<generated>'
+FERNET_SALT = '<generated>'
 FLASK_HOST_IP = '0.0.0.0'
 FLASK_PORT = '5000'
 ```
 and make sure `VALID_BROKERS` includes `zerodha`.
+**Set all three generated values once and never change them**: OpenAlgo encrypts its database with them.
+If `FERNET_SALT` keeps the sample's `OPENALGO_PLACEHOLDER_…` value, OpenAlgo generates one on its first start;
+the boot script then keeps it (and saves a copy on the data disk), but put a real one in the secret anyway.
 
 **`watchlist.env`**: copy from your local `watchlist_pipeline\.env` (`TAPETIDE_TOKEN`, `NEWSAPI_KEY`).
 
