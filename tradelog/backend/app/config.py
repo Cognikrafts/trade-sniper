@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     openalgo_ui_url: str = ""            # the link sent on Telegram for the OpenAlgo Kite login (Tailscale URL)
     openalgo_exchange: str = "NSE"
     paper_only: bool = True              # must stay true: the executor refuses to run otherwise
-    paper_capital: float = 500000        # used to size external calls (your real capital, not the sandbox's 1 Cr)
+    paper_capital: float = 1000000       # = pipeline sizing.capital: sizes external calls + entry-gate limits (not the sandbox 1 Cr)
     paper_risk_pct: float = 1.0          # risk per external call, % of paper_capital
     paper_max_position_pct: float = 20.0 # cap per position, % of paper_capital
     slippage_bps: float = 5.0            # added against you on every paper fill (ledger P&L)
@@ -52,6 +52,16 @@ class Settings(BaseSettings):
     paper_max_hold: int = 20             # sessions before a time exit (pipeline horizon_days)
     paper_trail_atr: float = 2.0         # pipeline after_t1.trail_atr
     paper_calls_deadline: str = "08:55"  # warn if today's watchlist isn't loaded by then
+    # Entry gate (journal step 4, checked at the moment an entry would fire; a blocked plan stays PENDING and may
+    # enter later in its window once the check clears). Limits in % use paper_capital: keep it equal to the
+    # pipeline's sizing.capital, or the risk limits bind far too early or late. 0 turns a check off.
+    paper_gate: bool = True
+    paper_streak_losses: int = 3         # this many losing closes in a row ...
+    paper_streak_pause: int = 3          # ... -> no new entries for this many sessions after the last one
+    paper_max_open: int = 8              # open positions at once
+    paper_max_open_risk_pct: float = 5.0 # sum of (price - stop) x qty over open positions + the new one, % of capital
+    paper_max_entries_day: int = 3       # new entries per session (pending plans are tried best score_R first)
+    paper_weekly_dd_pct: float = 4.0     # this week's closed + open P&L at or below -this % -> no entries till Monday
 
     # Files shared with the pipeline and the VM
     watchlist_dir: str = ""              # watchlist market_data root (read-only): <date>/trade_plan.csv, reference/

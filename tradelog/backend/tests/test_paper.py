@@ -197,6 +197,117 @@ def test_no_orders_unless_analyzer_mode(env):
     assert db.query(PaperEvent).filter(PaperEvent.kind == "ERROR").count() == 1
 
 
+# ------------------------------------------------------------------ entry gate (journal step 4)
+
+def _pending(db, sym, score=None, qty=10, entry=100.0, sl=95.0, window=5):
+    db.add(PaperPlan(plan_id=f"WL:g:{sym}", kind="WL", source="pipeline", list="top15", strategy="WL-top15-t1",
+                     run_date=date(2026, 12, 10), created_at=at(MON, 8, 0), symbol=sym, order_type="LIMIT",
+                     entry=entry, sl=sl, t1=entry + 6, t2=entry + 15, qty=qty, qty_t1=qty // 2, after_t1="t1",
+                     status="PENDING", current_sl=sl, entry_window=window,
+                     context={"score_R": str(score)} if score is not None else {}))
+    db.commit()
+    return db.get(PaperPlan, f"WL:g:{sym}")
+
+
+def _closed(db, sym, exit_at, R=-1.0, qty=10, held=False):
+    """A finished (or still open, held=True) trade: entry 100, stop 95, so 1R = 5 per share."""
+    px = 100 + 5 * R
+    db.add(PaperPlan(plan_id=f"WL:c:{sym}", kind="WL", source="pipeline", list="top15", strategy="WL-top15-t1",
+                     run_date=date(2026, 12, 1), created_at=exit_at, symbol=sym, order_type="LIMIT", entry=100,
+                     sl=95, t1=106, t2=115, qty=qty, qty_t1=qty // 2, status="OPEN" if held else "CLOSED",
+                     current_sl=95, entry_price=100, entry_time=exit_at, filled_qty=qty,
+                     open_qty=qty if held else 0, exit_qty=0 if held else qty, exit_value=0 if held else qty * px,
+                     exit_time=None if held else exit_at, exit_reason=None if held else "sl", last_ltp=100))
+    db.commit()
+
+
+def _events(db, pid, kind):
+    return db.query(PaperEvent).filter(PaperEvent.plan_id == pid, PaperEvent.kind == kind).all()
+
+
+def test_gate_loss_streak_pauses_entries_then_resumes(env):
+    db, oa = env, FakeOA()
+    for i, s in enumerate(("L1", "L2", "L3")):
+        _closed(db, s, at(MON, 10 + i, 0))                  # 3 losses in a row on Monday -> paused Tue..Thu
+    p = _pending(db, "AAA", window=10)
+    tue = date(2026, 12, 15)
+    tick(db, oa, tue, 9, 30, AAA=99)
+    tick(db, oa, tue, 9, 31, AAA=99)
+    assert p.status == "PENDING" and not oa.orders
+    ev = _events(db, p.plan_id, "BLOCKED")
+    assert len(ev) == 1 and "3 losses in a row" in ev[0].message and "2026-12-17" in ev[0].message
+    tick(db, oa, date(2026, 12, 17), 10, 0, AAA=99)        # Thursday: still paused
+    assert p.status == "PENDING"
+    tick(db, oa, date(2026, 12, 18), 10, 0, AAA=99)        # Friday: allowed
+    assert p.status == "OPEN" and p.status_reason is None
+
+
+def test_gate_streak_is_broken_by_a_win(env):
+    db, oa = env, FakeOA()
+    _closed(db, "L1", at(MON, 10, 0))
+    _closed(db, "W1", at(MON, 11, 0), R=1.0)
+    _closed(db, "L2", at(MON, 12, 0))
+    _closed(db, "L3", at(MON, 13, 0))
+    p = _pending(db, "AAA")
+    tick(db, oa, date(2026, 12, 15), 9, 30, AAA=99)
+    assert p.status == "OPEN"
+
+
+def test_gate_daily_cap_keeps_best_score(env):
+    db, oa = env, FakeOA()
+    plans = [_pending(db, s, score=sc) for s, sc in (("AAA", 0.10), ("BBB", 0.40), ("CCC", 0.20), ("DDD", 0.30))]
+    tick(db, oa, MON, 9, 30, AAA=99, BBB=99, CCC=99, DDD=99)
+    st = {p.symbol: p.status for p in plans}
+    assert st == {"AAA": "PENDING", "BBB": "OPEN", "CCC": "OPEN", "DDD": "OPEN"}
+    assert "3 entries today" in _events(db, "WL:g:AAA", "BLOCKED")[0].message
+    tick(db, oa, date(2026, 12, 15), 9, 30, AAA=99)        # next session: the cap resets
+    assert plans[0].status == "OPEN"
+
+
+def test_gate_max_open_and_open_risk(env, monkeypatch):
+    db, oa = env, FakeOA()
+    monkeypatch.setattr(settings, "paper_max_open", 2)
+    _closed(db, "H1", at(MON, 9, 15), held=True)
+    _closed(db, "H2", at(MON, 9, 15), held=True)
+    p = _pending(db, "AAA")
+    tick(db, oa, date(2026, 12, 15), 9, 30, AAA=99)
+    assert p.status == "PENDING" and "2 positions open" in p.status_reason
+    monkeypatch.setattr(settings, "paper_max_open", 8)
+    monkeypatch.setattr(settings, "paper_capital", 4000.0)  # 5% = 200; open 2 x 10 x 5 = 100 + new 10 x 5 = 150
+    tick(db, oa, date(2026, 12, 15), 9, 31, AAA=99)
+    assert p.status == "OPEN"
+    q = _pending(db, "BBB")                                  # 150 + 50 = 200 -> not above 200: allowed
+    r = _pending(db, "CCC")                                  # then 250 > 200: blocked
+    tick(db, oa, date(2026, 12, 15), 9, 32, BBB=99, CCC=99)
+    assert q.status == "OPEN" and r.status == "PENDING" and "open risk" in r.status_reason
+
+
+def test_gate_weekly_drawdown_until_monday_and_expiry_reason(env):
+    db, oa = env, FakeOA()
+    _closed(db, "BIG", at(MON, 10, 0), qty=10000)            # -50,000 = -5% of 10 lakh this week
+    p = _pending(db, "AAA", window=1)
+    tick(db, oa, date(2026, 12, 15), 9, 30, AAA=99)
+    assert p.status == "PENDING" and "weekly drawdown" in p.status_reason
+    from app import paper
+    paper.end_of_day(db, date(2026, 12, 15))
+    assert p.status == "EXPIRED" and p.status_reason.startswith("expired while blocked: weekly drawdown")
+    q = _pending(db, "BBB")
+    tick(db, oa, date(2026, 12, 21), 9, 30, BBB=99)         # next Monday: a new week
+    assert q.status == "OPEN"
+
+
+def test_gate_off_and_slippage_logged(env, monkeypatch):
+    db, oa = env, FakeOA()
+    for i, s in enumerate(("L1", "L2", "L3")):
+        _closed(db, s, at(MON, 10 + i, 0))
+    monkeypatch.setattr(settings, "paper_gate", False)
+    p = _pending(db, "AAA")
+    tick(db, oa, date(2026, 12, 15), 9, 30, AAA=99)
+    assert p.status == "OPEN"
+    fill = _events(db, p.plan_id, "FILL")[0]
+    assert "-0.20R vs plan entry" in fill.message            # bought 1 below the 100 entry, 1R = 5
+
+
 def _ext_csv(rows):
     head = "symbol,close,entry,max_buy,sl,t1,t2\n"
     return (head + "\n".join(rows) + "\n").encode()

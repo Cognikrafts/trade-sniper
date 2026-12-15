@@ -284,7 +284,7 @@ class PaperEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     plan_id: Mapped[str] = mapped_column(String(96), index=True)
     time: Mapped[datetime] = mapped_column(DateTime, index=True)
-    kind: Mapped[str] = mapped_column(String(16))   # LOADED/APPROVED/ORDER/FILL/T1/SL_MOVE/EXIT/EXPIRED/CANCELLED/ERROR
+    kind: Mapped[str] = mapped_column(String(16))   # LOADED/APPROVED/ORDER/FILL/T1/SL_MOVE/EXIT/EXPIRED/CANCELLED/BLOCKED/ERROR
     side: Mapped[str | None] = mapped_column(String(4))
     qty: Mapped[int | None] = mapped_column(Integer)
     price: Mapped[float | None] = mapped_column(Float)

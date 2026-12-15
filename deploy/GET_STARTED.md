@@ -188,7 +188,7 @@ TELEGRAM_CHAT_ID=<your chat id>
 OPENALGO_UI_URL=https://trade-sniper-vm.tail1234.ts.net/
 OPENALGO_API_KEY=
 PAPER_ONLY=true
-PAPER_CAPITAL=500000
+PAPER_CAPITAL=1000000
 ```
 Leave `OPENALGO_API_KEY` empty for now (you make it in Part E). Leave `OPENALGO_URL`, `WATCHLIST_DIR` and
 `EXTERNAL_CALLS_BUCKET` out: the VM sets them.
