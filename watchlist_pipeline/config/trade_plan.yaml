@@ -110,7 +110,7 @@ levels:
 costs:
   round_trip_pct: 0.30
   risk_aversion: 0.10
-  results_gap_penalty_R: 0.20
+  results_gap_penalty_R: 0.20           # results due within entry window + horizon (~35 days): backtest -0.10R vs +0.05R, kept
   min_p_t2: 0.10
   reach_penalty_R: 2.0
 
@@ -140,6 +140,15 @@ macro:
   weak_link_below: 35                    # stock's linked world index score (x_global_link) below this ...
   weak_link_mult: 0.75                   # ... -> size x this
   skip_size_below: 0.3                   # final size multiplier below this -> SKIP
+  # Results blackout (Notion journal step 4, check 9): a stock whose results are due within this many sessions of
+  # the run date gets no plan today (WATCH, with the reason). 0 = off. Uses days_to_results (merge_reference: NSE
+  # board meetings, Tapetide events, else an estimate from the last results date).
+  # Backtest Dec 2024-Nov 2026, 3,643 positive-edge plans (Dec-24 quarter dates real, later quarters estimated from
+  # each company's filing lag): plans made <= 2 sessions before results -0.24R (111) vs +0.01R; skipping them
+  # (3% of plans) took total R from -2.7 to +23.7. Most of the loss is results landing before a limit entry fills.
+  # Results further out are handled by costs.results_gap_penalty_R (plans with results within the entry window +
+  # horizon did -0.10R vs +0.05R on all 9,956 filled backtest plans, t -5.3: the penalty is kept).
+  results_blackout_sessions: 2
   # GIFT Nifty (pre-open hint for the next session), from global_indices.csv key gift_nifty
   gift_gap_down_pct: -0.75               # at or below: no market orders at the open (convert to limit, wait 15 min)
   gift_gap_up_pct: 0.75                  # at or above: don't chase; a max buy price is shown
