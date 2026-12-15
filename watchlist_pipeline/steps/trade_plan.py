@@ -32,7 +32,7 @@ import trade_feedback as FB  # noqa: E402
 log = logging.getLogger("trade_plan")
 CONTEXT_COLS = ["list", "slot", "model_rank", "sector", "S_final", "Q", "V", "G", "T", "N", "X", "P", "C", "R", "regime", "M",
                 "hm_beta_1y", "x_global_link", "light", "global_score", "flows_score", "breadth_score", "gift_pct",
-                "us_day_pct", "asia_day_pct", "macro_action", "size_mult", "final_qty"]
+                "us_day_pct", "asia_day_pct", "price_regime", "price_bias", "macro_action", "size_mult", "final_qty"]
 MOM_COLS = ["symbol", "mom_x", "mom_rank", "avoid_reason"]
 RANK_COLS = ["symbol", "name", "composite", "technical_score", "confidence", "trend_label", "dist_sma200_pct",
              "red_flag_count", "avg_traded_value_20d_cr"]
@@ -83,7 +83,14 @@ def stock_rows(day, sel):
 def macro_view(day, mc):
     """Market light and world-index context for the day."""
     v = {"light": "AMBER", "M": None, "label": "neutral", "global_score": None, "flows_score": None,
-         "breadth_score": None, "gift_pct": None, "us_day_pct": None, "asia_day_pct": None, "notes": [], "indices": None}
+         "breadth_score": None, "gift_pct": None, "us_day_pct": None, "asia_day_pct": None, "notes": [], "indices": None,
+         "price_regime": None, "price_bias": None}
+    pf = TE.ROOT / day / "price_regime.json"                  # momentum_rank step: Notion step-1 bias from prices
+    if pf.exists():
+        pr = json.loads(pf.read_text(encoding="utf-8"))
+        v.update(price_regime=pr.get("label"), price_bias=pr.get("bias"))
+    else:
+        v["notes"].append("no price_regime.json: no Bearish size cut")
     f = TE.ROOT / day / "market_regime_today.json"
     if f.exists():
         r = json.loads(f.read_text(encoding="utf-8"))
@@ -117,6 +124,10 @@ def overlay(plan, row, mv, mc):
         return o
     mult = mc["size_mult"][mv["light"]]
     o["macro_note"].append(f"market {mv['light']}" + (f" (M {mv['M']:.0f})" if mv["M"] is not None else ""))
+    pmult = (mc.get("price_regime_mult") or {}).get(mv.get("price_regime"), 1.0)
+    if pmult < 1.0:                     # a cap, not stacked on the light: a RED light on a Bearish day stays 0.5
+        mult = min(mult, pmult)
+        o["macro_note"].append(f"price regime {mv['price_regime']} (bias {mv['price_bias']:+d}): size capped at {pmult:g}")
     beta = TE.num(row.get("hm_beta_1y"), np.nan)
     if mv["light"] == "RED" and beta >= mc["high_beta"]:
         mult *= mc["high_beta_red_mult"]
@@ -176,6 +187,7 @@ def rules_text(cal, lc):
 def write_md(path, day, out, mv, cal, lc=None):
     L = [f"# Trade plan · {day}", "",
          f"**Market light: {mv['light']}**  ·  regime {mv['label']}  ·  M {fmt(mv['M'], 1)}  ·  "
+         f"**price regime {mv['price_regime'] or '–'}** (bias {mv['price_bias'] if mv['price_bias'] is not None else '–'})  ·  "
          f"global {fmt(mv['global_score'], 0)}  ·  FII/DII flows {fmt(mv['flows_score'], 0)}  ·  breadth {fmt(mv['breadth_score'], 0)}",
          f"US last session {fmt(mv['us_day_pct'])}%  ·  Asia today {fmt(mv['asia_day_pct'])}%  ·  GIFT Nifty {fmt(mv['gift_pct'])}%",
          "", f"{rules_text(cal, lc)} At T1 sell half; then the stop on the rest "
@@ -248,7 +260,8 @@ def main():
     if store.last_date != pd.Timestamp(day):
         log.warning("newest bhavcopy is %s, not %s", store.last_date.date(), day)
     mv = macro_view(day, cfg["macro"])
-    log.info("market light %s (M %s, label %s, GIFT %s%%)", mv["light"], mv["M"], mv["label"], mv["gift_pct"])
+    log.info("market light %s (M %s, label %s, GIFT %s%%) | price regime %s (bias %s)", mv["light"], mv["M"],
+             mv["label"], mv["gift_pct"], mv["price_regime"], mv["price_bias"])
     reg_platt = (cfg["calib"].get("platt_t1_by_regime") or {}).get(mv["label"])
     if reg_platt:                                             # P(T1) calibrated for today's market regime
         cfg["calib"]["platt_t1"] = {"a": reg_platt["a"], "b": reg_platt["b"]}
@@ -265,7 +278,7 @@ def main():
         plan["notes"] = "; ".join(plan["notes"])
         ctx = {k: row.get(k) for k in CONTEXT_COLS if k in row}
         ctx.update({k: mv[k] for k in ("light", "global_score", "flows_score", "breadth_score", "gift_pct",
-                                       "us_day_pct", "asia_day_pct")})
+                                       "us_day_pct", "asia_day_pct", "price_regime", "price_bias")})
         res.append({**ctx, **plan, **o})
         if explain:
             cols = ["setup", "entry", "sl", "t1", "t2", "p_fill", "p_sl", "p_t1", "p_t2", "ev_R", "score",

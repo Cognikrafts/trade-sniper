@@ -216,7 +216,8 @@ def backtest(cfg, cfg_path, tcfg_path, day, symbols=None, workers=None):
         raise SystemExit(f"no Stage-1 files for {day}: run stage1_equation first")
     store = TE.BarStore(day, syms, cfg["bars"]["max_sessions"])
     import momentum_rank as MR                                # the momentum score each stock had on each past date
-    mom = MR.history(day, cfg["bars"]["max_sessions"], MR.load_cfg(Path(cfg_path).parent / "momentum.yaml"))
+    mom, regime = MR.history(day, cfg["bars"]["max_sessions"], MR.load_cfg(Path(cfg_path).parent / "momentum.yaml"),
+                             with_regime=True)
     jobs = []
     for k, s in enumerate(syms):
         df = store.bars(s)
@@ -232,6 +233,10 @@ def backtest(cfg, cfg_path, tcfg_path, day, symbols=None, workers=None):
             if k % 10 == 0 or k == len(jobs):
                 print(f"  {k}/{len(jobs)} stocks, {len(rows)} plans, {(datetime.now() - t0).seconds}s", flush=True)
     out = pd.DataFrame(rows)
+    if len(out) and "run_date" in out:                       # price regime on each plan date (trade_plan halves size
+        mult = (cfg.get("macro") or {}).get("price_regime_mult") or {}   # on Bearish days); for reports and checks
+        out["price_regime"] = regime.reindex(pd.to_datetime(out["run_date"])).values
+        out["size_mult"] = out["price_regime"].map(mult).fillna(1.0)
     P["backtest"].parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(P["backtest"], index=False)
     print(f"wrote {P['backtest']}: {len(out)} historical plans")

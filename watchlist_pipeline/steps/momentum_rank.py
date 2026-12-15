@@ -22,13 +22,25 @@ Avoid flags (a stock with any of them is not a buy candidate):
 Liquid = series EQ/BE, median 20-day traded value >= liquidity.min_median_value_20d_cr, close >= min_price,
 at least 260 sessions of history; ETFs / funds (ISIN INF..., names like ...BEES) are left out.
 
+Price regime (Notion step 1, FR-1.6, rebuilt from prices only - no VIX / FII data needed):
+    bias = 2 x trend(large) + 2 x trend(Financial Services) + trend(mid) + trend(small)
+           + 1 if 5-day advance/decline > 1.2, -1 if < 0.8;  -1 if 20-day market volatility is in its top 20% of a year
+    trend(index) = +1 if close > EMA20 > EMA50 and EMA20 rising over 5 sessions, -1 the mirror, else 0;
+    indices are equal-weight averages of liquid stocks; large / mid / small = rank by 60-day median traded value
+    (top 100 / 101-350 / rest); Financial Services = NSE Industry in reference/ind_niftytotalmarket_list.csv.
+    Bullish if bias >= 3, Bearish if <= -3, else Sideways; the label changes only after 2 sessions in a row.
+    Study (scratch, 2016-2026): plans made on Bearish days averaged -0.25R vs +0.15R on Bullish days, so
+    trade_plan halves the size on Bearish days (macro.price_regime_mult in trade_plan.yaml).
+
 Outputs:
     market_data/<date>/momentum_rank.csv          every liquid stock: score, components, flags, rank
+    market_data/<date>/price_regime.json          today's price regime (label, bias, its parts)
     --calibrate: market_data/trade_model/momentum_calibration.yaml
         drift coefficient for trade_engine (E[20-session excess log return] = coef x mom_x x sigma x 20, the
         engine's drift form), fitted on the given date range only, plus the score-decile table.
 """
 import argparse
+import json
 import logging
 import re
 import sys
@@ -52,6 +64,9 @@ DEFAULTS = {
     "weights": {"near_52w_high": 1.0, "mom_12_1": 1.0, "volatility_60d": -1.0, "ret_5d": -0.5},
     "avoid": {"new_52w_low": True, "high_vol_top_pct": 10, "spike_5d_top_pct": 5},
     "calibration": {"path": "trade_model/momentum_calibration.yaml", "horizon": 20, "vol_regime_clip": [0.7, 1.6]},
+    "price_regime": {"large_top": 100, "mid_top": 350, "bullish_at": 3, "bearish_at": -3, "confirm_sessions": 2,
+                     "ad_high": 1.2, "ad_low": 0.8, "vol_quantile": 0.8,
+                     "sector_list": "reference/ind_niftytotalmarket_list.csv", "financial_sector": "Financial Services"},
 }
 
 
@@ -123,9 +138,59 @@ def signals(W, cfg, last_only=False):
             "close": C, "ret": ret}
 
 
+# ============================================================================================ price regime
+def _trend(level):
+    e20, e50 = level.ewm(span=20).mean(), level.ewm(span=50).mean()
+    up = (level > e20) & (e20 > e50) & (e20 > e20.shift(5))
+    dn = (level < e20) & (e20 < e50) & (e20 < e20.shift(5))
+    return up.astype(int) - dn.astype(int)
+
+
+def price_regime(W, cfg):
+    """Daily DataFrame (date -> bias, raw, label and the parts). See the module docstring."""
+    pc, lq = cfg["price_regime"], cfg["liquidity"]
+    C, VAL = W["close"], W["value_cr"]
+    ret = np.log(C / C.shift())
+    liquid = (VAL.rolling(20, min_periods=15).median() >= lq["min_median_value_20d_cr"]) & (C >= lq["min_price"])
+    lvl = lambda r: np.exp(r.fillna(0).cumsum())                      # noqa: E731
+    mkt = ret.where(liquid).mean(axis=1)
+    vrank = VAL.rolling(60, min_periods=40).median().where(liquid).rank(axis=1, ascending=False)
+    segs = {"large": vrank <= pc["large_top"], "mid": (vrank > pc["large_top"]) & (vrank <= pc["mid_top"]),
+            "small": vrank > pc["mid_top"]}
+    tr = {k: _trend(lvl(ret.where(m).mean(axis=1))) for k, m in segs.items()}
+    fin = pd.Series(0, index=C.index)
+    ref = ROOT / pc["sector_list"]
+    if ref.exists():
+        r = pd.read_csv(ref)
+        r.columns = [c.strip() for c in r.columns]
+        members = [s for s in r.loc[r["Industry"] == pc["financial_sector"], "Symbol"].str.upper() if s in C.columns]
+        if members:
+            fin = _trend(lvl(ret[members].where(liquid[members]).mean(axis=1)))
+    else:
+        log.warning("%s missing: price regime without the financials trend", ref)
+    adv, dec = (ret > 0).where(liquid).sum(axis=1), (ret < 0).where(liquid).sum(axis=1)
+    ad5 = adv.rolling(5).sum() / dec.rolling(5).sum().replace(0, np.nan)
+    rv = mkt.rolling(20).std()
+    rv_hi = rv > rv.rolling(250, min_periods=120).quantile(pc["vol_quantile"])
+    bias = (2 * tr["large"] + 2 * fin + tr["mid"] + tr["small"]
+            + (ad5 > pc["ad_high"]).astype(int) - (ad5 < pc["ad_low"]).astype(int) - rv_hi.astype(int))
+    raw = pd.Series(np.select([bias >= pc["bullish_at"], bias <= pc["bearish_at"]], ["Bullish", "Bearish"],
+                              "Sideways"), index=bias.index)
+    label, cur, last, run = [], "Sideways", None, 0
+    for x in raw:
+        run = run + 1 if x == last else 1
+        last = x
+        if run >= pc["confirm_sessions"]:
+            cur = x
+        label.append(cur)
+    return pd.DataFrame({"bias": bias, "raw": raw, "label": label, "trend_large": tr["large"], "trend_fin": fin,
+                         "trend_mid": tr["mid"], "trend_small": tr["small"], "ad_5d": ad5.round(3),
+                         "high_vol": rv_hi, "breadth_n": liquid.sum(axis=1)})
+
+
 # ============================================================================================ daily ranking
-def rank_day(day, cfg):
-    W = wide(day, cfg["history_sessions"])
+def rank_day(day, cfg, W=None):
+    W = W if W is not None else wide(day, cfg["history_sessions"])
     last = W["close"].index[-1]
     if last.date().isoformat() != day:
         log.warning("latest bhavcopy is %s, not %s: ranking as of %s", last.date(), day, last.date())
@@ -150,11 +215,14 @@ def rank_day(day, cfg):
 
 
 # ============================================================================================ history (backtest)
-def history(day, sessions, cfg):
-    """{symbol: Series(date -> mom_x)} for every liquid stock-day in the last `sessions` sessions."""
-    S = signals(wide(day, sessions, cache="nse_bhav_panel_backtest.pkl"), cfg)
+def history(day, sessions, cfg, with_regime=False):
+    """{symbol: Series(date -> mom_x)} for every liquid stock-day in the last `sessions` sessions.
+    with_regime: also returns Series(date -> price regime label)."""
+    W = wide(day, sessions, cache="nse_bhav_panel_backtest.pkl")
+    S = signals(W, cfg)
     x = S["x"].where(S["liquid"])
-    return {s: x[s].dropna() for s in x.columns if x[s].notna().any()}
+    mom = {s: x[s].dropna() for s in x.columns if x[s].notna().any()}
+    return (mom, price_regime(W, cfg)["label"]) if with_regime else mom
 
 
 # ============================================================================================ calibration
@@ -225,10 +293,20 @@ def main():
     if a.calibrate:
         calibrate(a.date, cfg, a.start, a.end)
         return
-    d, asof = rank_day(a.date, cfg)
+    W = wide(a.date, cfg["history_sessions"])
+    d, asof = rank_day(a.date, cfg, W)
     day_dir = ROOT / a.date
     day_dir.mkdir(parents=True, exist_ok=True)
     d.to_csv(day_dir / "momentum_rank.csv")
+    pr = price_regime(W, cfg)
+    last = pr.iloc[-1]
+    out = {"date": asof, "label": last["label"], "raw_label": last["raw"], "bias": int(last["bias"]),
+           "parts": {k: (bool(last[k]) if k == "high_vol" else float(last[k])) for k in
+                     ("trend_large", "trend_fin", "trend_mid", "trend_small", "ad_5d", "high_vol")},
+           "last_10_sessions": {str(t.date()): lab for t, lab in pr["label"].tail(10).items()}}
+    (day_dir / "price_regime.json").write_text(json.dumps(out, indent=2), encoding="utf-8")
+    log.info("price regime as of %s: %s (bias %+d, raw %s) -> %s", asof, out["label"], out["bias"], out["raw_label"],
+             day_dir / "price_regime.json")
     ok = d[~d["avoid"]]
     log.info("momentum rank as of %s: %d liquid stocks, %d flagged avoid (%s); top 10 not flagged: %s",
              asof, len(d), int(d["avoid"].sum()),
