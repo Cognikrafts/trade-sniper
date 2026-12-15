@@ -30,12 +30,13 @@ import trade_engine as TE  # noqa: E402
 import trade_feedback as FB  # noqa: E402
 
 log = logging.getLogger("trade_plan")
-CONTEXT_COLS = ["list", "slot", "model_rank", "sector", "S_final", "Q", "V", "G", "T", "N", "X", "C", "R", "regime", "M",
+CONTEXT_COLS = ["list", "slot", "model_rank", "sector", "S_final", "Q", "V", "G", "T", "N", "X", "P", "C", "R", "regime", "M",
                 "hm_beta_1y", "x_global_link", "light", "global_score", "flows_score", "breadth_score", "gift_pct",
                 "us_day_pct", "asia_day_pct", "macro_action", "size_mult", "final_qty"]
+MOM_COLS = ["symbol", "mom_x", "mom_rank", "avoid_reason"]
 RANK_COLS = ["symbol", "name", "composite", "technical_score", "confidence", "trend_label", "dist_sma200_pct",
              "red_flag_count", "avg_traded_value_20d_cr"]
-STAGE1_COLS = ["symbol", "model_rank", "sector", "S_final", "Q", "V", "G", "T", "N", "X", "C", "R", "regime", "M",
+STAGE1_COLS = ["symbol", "model_rank", "sector", "S_final", "Q", "V", "G", "T", "N", "X", "P", "C", "R", "regime", "M",
                "hm_beta_1y", "x_global_link", "days_to_results", "liquidity_cr"]
 
 
@@ -67,6 +68,10 @@ def stock_rows(day, sel):
     s1 = read(TE.ROOT / day / "stage1_scores.csv")
     if s1 is not None:
         d = d.merge(s1[[c for c in STAGE1_COLS if c in s1]], on="symbol", how="left")
+    mom = read(TE.ROOT / day / "momentum_rank.csv")
+    if mom is not None:
+        d = d.drop(columns=[c for c in MOM_COLS[1:] if c in d]).merge(
+            mom[[c for c in MOM_COLS if c in mom]], on="symbol", how="left")
     if "avg_traded_value_20d_cr" not in d:
         d["avg_traded_value_20d_cr"] = np.nan
     if "liquidity_cr" in d:

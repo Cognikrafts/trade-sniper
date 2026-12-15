@@ -12,6 +12,9 @@ Inputs (market_data/<date>/):
     most_active/sme.csv  most_active/etf.csv          (used only to exclude SME / ETF symbols)
     A list whose file is missing (NSE blocks the cloud VM) is rebuilt from the bhavcopy (bhav_lists.py);
     --lists bhavcopy always does that, --lists pages never does.
+    momentum_rank.csv (momentum_rank.py, optional): with --momentum-top N, the N best-ranked liquid stocks without
+    an avoid flag join as an 8th list "momentum_top"; with --drop-avoid, list members flagged avoid there
+    (new 52-week low, most volatile 10%, biggest 5-day spike) are rejected. A 10-year study found those did worse.
 Optional but recommended:
     market_data/bhavcopy/nse/BhavCopy_NSE_CM_<YYYYMMDD>.csv
     -> gives reliable turnover, series (EQ), and all-day-locked (circuit) detection.
@@ -162,7 +165,8 @@ def load_bhavcopy(day: str):
 
 
 # ------------------------------------------------------------------ main logic
-def build(day: str, min_turnover_cr: float, allowed_series: list, lists_mode: str = "auto"):
+def build(day: str, min_turnover_cr: float, allowed_series: list, lists_mode: str = "auto",
+          momentum_top: int = 0, drop_avoid: bool = False):
     day_dir = ROOT / day
     if not day_dir.exists():
         sys.exit(f"Folder not found: {day_dir}")
@@ -213,6 +217,19 @@ def build(day: str, min_turnover_cr: float, allowed_series: list, lists_mode: st
                     page_turnover[s] = max(v, page_turnover.get(s, 0))
         elif tcol is not None:
             log.warning("[%s] value column '%s' has no unit in its header -> not used for liquidity", lname, tcol)
+
+    mom = None
+    mp = day_dir / "momentum_rank.csv"
+    if (momentum_top or drop_avoid) and mp.exists():
+        mom = pd.read_csv(mp).set_index("symbol")
+        mom["avoid"] = mom["avoid"].astype(str).str.lower().isin(["true", "1"])
+        if momentum_top:
+            top = mom[~mom["avoid"]].sort_values("mom_rank").head(momentum_top)
+            list_members["momentum_top"] = set(top.index)
+            source["momentum_top"] = "momentum_rank"
+            log.info("[momentum_top] %d symbols", len(top))
+    elif momentum_top or drop_avoid:
+        log.warning("momentum_rank.csv missing: no momentum_top list and no avoid filter")
 
     if not list_members:
         sys.exit("No list files could be read. Run with --inspect to see what was found.")
@@ -280,6 +297,14 @@ def build(day: str, min_turnover_cr: float, allowed_series: list, lists_mode: st
         if tcr is not None and pd.notna(tcr) and tcr < min_turnover_cr:
             reject(s, f"illiquid (turnover {tcr:.2f} cr < {min_turnover_cr} cr)")
 
+    if mom is not None:
+        for c in ("mom_rank", "mom_x", "avoid_reason"):
+            uni[c] = mom[c].reindex(uni.index)
+        if drop_avoid:
+            for s in uni.index:
+                if s in mom.index and mom.at[s, "avoid"]:
+                    reject(s, f"avoid: {mom.at[s, 'avoid_reason']} (momentum_rank)")
+
     if all(pd.isna(uni["turnover_cr"])):
         log.warning("No turnover data available at all -> liquidity filter NOT applied. "
                     "Download the bhavcopy for %s to enable it.", day)
@@ -307,6 +332,10 @@ if __name__ == "__main__":
     ap.add_argument("--inspect", action="store_true", help="show detected columns per file and exit")
     ap.add_argument("--min-turnover-cr", type=float, default=5.0, help="liquidity floor in Rs crore (default 5)")
     ap.add_argument("--series", nargs="+", default=["EQ"], help="allowed NSE series (default EQ)")
+    ap.add_argument("--momentum-top", type=int, default=0,
+                    help="add the N best momentum_rank.csv stocks without an avoid flag (default 0 = off)")
+    ap.add_argument("--drop-avoid", action="store_true",
+                    help="reject list members that momentum_rank.csv flags avoid")
     ap.add_argument("--lists", choices=["auto", "pages", "bhavcopy"], default="auto",
                     help="auto: NSE page files, bhavcopy lists for missing ones (default); "
                          "pages: page files only; bhavcopy: always rebuild the lists from the bhavcopy")
@@ -318,4 +347,4 @@ if __name__ == "__main__":
     if a.inspect:
         inspect(ROOT / day)
     else:
-        build(day, a.min_turnover_cr, [s.upper() for s in a.series], a.lists)
+        build(day, a.min_turnover_cr, [s.upper() for s in a.series], a.lists, a.momentum_top, a.drop_avoid)

@@ -22,6 +22,9 @@ api:
 budget:
   monthly_limit: 50000
   reserve: 500
+  # Calls fundamentals_fetch leaves untouched today, for technical_fetch later in the same run (about 1 price call per
+  # ranked stock). Matters on the first fill of a wider universe, which would otherwise use up the day's 2,500.
+  daily_reserve: 700
 
 # =====================================================================================================================
 # fundamentals_fetch.py
@@ -38,10 +41,21 @@ fundamentals:
     csv: "market_data/{date}/fundamentals.csv"
     raw_dir: "market_data/raw/tapetide"   # raw JSON cache: re-runs and resumed runs cost no quota
     cache: true
+    # Lasting cache (raw_dir/store): a stock is re-bought only when its copy is older than this many days...
+    cache_ttl_days:
+      quote: 0.5            # market cap, P/E, P/B: every run
+      statements: 30        # the 5 financial sections: change 4 times a year
+      shareholding: 30      # quarterly
+    # ...or when NSE shows a newer financial-results / shareholding-pattern filing for the company (corporate_filings
+    # from nse_scraper). The copy is refreshed until refresh_lag_days after the filing, so Tapetide has time to load
+    # the new quarter. Without the NSE files (NSE blocked) only the ttl applies.
+    refresh_on_filings: true
+    refresh_lag_days: 2
 
-  # One API call per section per symbol (+1 quote, +1 shareholding).
-  # => calls per symbol = 2 + number of sections here. With 2,500 calls/day and 7 calls/symbol
-  #    you can fetch about 350 new symbols per day; the script stops cleanly and resumes next day.
+  # One API call per section per symbol (+1 quote, +1 shareholding) = 7 calls for a stock NOT in the lasting cache.
+  # A cached stock costs 1 call (the quote) until its statements go stale (cache_ttl_days / a new NSE filing).
+  # First fill of a new stock: 7 calls, about 250 new stocks per day after daily_reserve; the script stops cleanly
+  # and resumes the next day.
   financial_sections: [quarterly, profit_loss, balance_sheet, cash_flow, ratios]
 
   # Reliance's quarterly sales (~3.3 lakh crore) look consolidated, but confirm on a stock whose
@@ -118,7 +132,7 @@ fundamentals:
     enabled: true
     # Spend extras only on the best stocks: top N rows of this ranking csv. Set scope_top_n: null for the whole universe.
     scope_csv: "market_data/{date}/fundamental_ranking.csv"
-    scope_top_n: 100
+    scope_top_n: 80
 
     forecasts:                       # get_forecasts: estimates vs actuals, analyst bands
       enabled: true

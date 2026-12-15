@@ -16,6 +16,7 @@ gates:
   min_quarters: 4                    # quarters of results data
   require_positive_eps: true         # trailing 12-month EPS, one-off adjusted (same basis as rank_stocks)
   require_rank_eligible: true        # merge_bhavcopy eligibility (in NSE bhavcopy, allowed series, a company)
+  momentum_avoid: true               # momentum_rank.csv avoid flag (new 52-week low / most volatile 10% / 5-day spike)
   # Exchange surveillance: a stock on any of these lists fails the gate. nse_scraper.py (page 'surveillance') saves
   # them daily to market_data/<date>/surveillance/. If the run date has none, the newest folder up to max_age_days
   # old is used (shown as STALE in stage1_data_gaps.csv); older than that = gate NOT checked.
@@ -65,7 +66,10 @@ news:
 
 # ---- 3.4 combined score ----------------------------------------------------------------------------------------------
 # X = macro fit (section 3.10 below). Used when the regime file is missing or regime.enabled is false.
-weights: {Q: 0.23, V: 0.18, G: 0.18, T: 0.23, N: 0.08, X: 0.10}
+# P = price momentum (momentum_rank.csv percentile across all liquid NSE stocks). The only pillar tested on 10 years
+# of data so far (2016-2026: top decile +0.8% / 20 sessions over the market, held up out of sample). Weights are
+# divided by their sum, so P 0.30 is ~23% of the score.
+weights: {Q: 0.23, V: 0.18, G: 0.18, T: 0.23, N: 0.08, X: 0.10, P: 0.30}
 value_trap: {q_below: 35, v_cap: 50}
 missing_pillar_score: 50             # a pillar with no data at all counts as neutral (shown in pillar_notes)
 
@@ -107,9 +111,9 @@ regime:
   enabled: true
   file: "market_regime_today.json"
   weights:
-    risk_on:  {Q: 0.18, V: 0.14, G: 0.23, T: 0.27, N: 0.08, X: 0.10}
-    neutral:  {Q: 0.23, V: 0.18, G: 0.18, T: 0.23, N: 0.08, X: 0.10}
-    risk_off: {Q: 0.31, V: 0.22, G: 0.13, T: 0.14, N: 0.08, X: 0.12}
+    risk_on:  {Q: 0.18, V: 0.14, G: 0.23, T: 0.27, N: 0.08, X: 0.10, P: 0.30}
+    neutral:  {Q: 0.23, V: 0.18, G: 0.18, T: 0.23, N: 0.08, X: 0.10, P: 0.30}
+    risk_off: {Q: 0.31, V: 0.22, G: 0.13, T: 0.14, N: 0.08, X: 0.12, P: 0.30}   # held up in falling markets too
 
 # ---- 3.10 X: macro fit (per stock, 0-100) ----------------------------------------------------------------------------
 # A market-wide number is the same for every stock and cannot change the order, so X measures how well each stock

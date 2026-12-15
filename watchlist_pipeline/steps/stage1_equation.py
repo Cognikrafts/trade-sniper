@@ -17,6 +17,8 @@ Inputs (market_data/<date>/ unless noted)
     market_data/<earlier day>/stage1_top15.csv   previous run's Top 15, for the buffer rule and days_in_top15
     market_data/<date>/market_regime_today.json  macro_regime.py: regime label (weights), signal s (X beta_fit)
     market_data/<date>/global/global_indices.csv global_indices.py: world indices for X global_link
+    market_data/<date>/momentum_rank.csv         momentum_rank.py: pillar P (price momentum percentile across all
+                                                 liquid NSE stocks) and the avoid gate (optional)
     market_data/<earlier day>/stage1_scores.csv  earlier scores, for the Fresh list (score change)
 Outputs (market_data/<date>/)
     stage1_scores.csv       every stock: gates, pillar scores, C, R, S_final, model_rank, raw inputs
@@ -330,6 +332,13 @@ def score(day, cfg, rcfg):
         hist = hist.set_index(hist["symbol"].astype(str).str.upper())
         for c in ("hm_turnover_med_60d_cr", "hm_vol_60d_pct", "hm_pe_percentile_hist", "hm_pe_hist_days", "hm_beta_1y"):
             d[c] = num(hist, c).reindex(d.index)
+    mom = read_csv(D / "momentum_rank.csv", required=False)
+    if mom is not None:
+        mom = mom.set_index(mom["symbol"].astype(str).str.upper())
+        d["mom_pct"] = num(mom, "mom_pct").reindex(d.index)
+        d["mom_rank"] = num(mom, "mom_rank").reindex(d.index)
+        d["mom_avoid"] = mom["avoid"].astype(str).str.lower().isin(["true", "1"]).reindex(d.index).fillna(False)
+        d["mom_avoid_reason"] = mom["avoid_reason"].reindex(d.index).fillna("")
     st = pd.DataFrame({s: statement_metrics(s) for s in d.index}).T
     for c in st.columns:
         d[c] = st[c]
@@ -360,6 +369,8 @@ def score(day, cfg, rcfg):
         fail(~(d["eps_used"] > 0), lambda s: "TTM EPS <= 0" if pd.notna(d.at[s, "eps_used"]) else "no EPS")
     fail(num(d, "pledge_pct_of_promoter") > g["max_promoter_pledge_pct"], "promoter pledge > 50%")
     fail(~(num(d, "quarters_available") >= g["min_quarters"]), lambda s: f"fewer than {g['min_quarters']} quarters")
+    if g.get("momentum_avoid") and "mom_avoid" in d:
+        fail(d["mom_avoid"].astype(bool), lambda s: "momentum avoid: " + str(d.at[s, "mom_avoid_reason"]))
     d["gate_fail_reasons"] = reasons.map("; ".join)
     pool = d["gate_fail_reasons"] == ""
     d["passed_gates"] = pool
@@ -415,19 +426,22 @@ def score(day, cfg, rcfg):
     else:
         X = pd.Series(np.nan, index=d.index)
 
+    # P: price momentum, percentile across ALL liquid NSE stocks (not by sector: that is how it was tested)
+    Pm = num(d, "mom_pct") * 100
+
     miss = cfg["missing_pillar_score"]
     notes = pd.Series("", index=d.index)
-    for name, s in (("Q", Q), ("V", V), ("G", G), ("T", T), ("N", N), ("X", X)):
+    for name, s in (("Q", Q), ("V", V), ("G", G), ("T", T), ("N", N), ("X", X), ("P", Pm)):
         notes = notes + np.where(pool & s.isna(), f"{name}=neutral(no data); ", "")
-    Q, V, G, T, N, X = (s.where(~pool | s.notna(), miss) for s in (Q, V, G, T, N, X))
+    Q, V, G, T, N, X, Pm = (s.where(~pool | s.notna(), miss) for s in (Q, V, G, T, N, X, Pm))
     vt = cfg["value_trap"]
     capped = (Q < vt["q_below"]) & (V > vt["v_cap"])
     notes = notes + np.where(capped, "value-trap guard: V capped; ", "")
     V = V.where(~capped, vt["v_cap"])
     rw = ((cfg.get("regime") or {}).get("weights") or {}).get(regime) if reg else None
     w = rw or cfg["weights"]
-    S_raw = (w["Q"] * Q + w["V"] * V + w["G"] * G + w["T"] * T + w["N"] * N + w.get("X", 0) * X) \
-        / sum(w.get(k, 0) for k in ("Q", "V", "G", "T", "N", "X"))
+    S_raw = (w["Q"] * Q + w["V"] * V + w["G"] * G + w["T"] * T + w["N"] * N + w.get("X", 0) * X + w.get("P", 0) * Pm) \
+        / sum(w.get(k, 0) for k in ("Q", "V", "G", "T", "N", "X", "P"))
 
     # ---- 3.5 confidence
     cc = cfg["confidence"]
@@ -464,7 +478,7 @@ def score(day, cfg, rcfg):
     d["risk_reasons"] = [";".join(k for k, (m, _) in rules.items() if bool(m.fillna(False)[s])) for s in d.index]
 
     S_final = C * S_raw + (1 - C) * 50 - R
-    for k, v in {"Q": Q, "V": V, "G": G, "T": T, "N": N, "X": X, "S_raw": S_raw, "C": C, "R": R, "S_final": S_final,
+    for k, v in {"Q": Q, "V": V, "G": G, "T": T, "N": N, "X": X, "P": Pm, "S_raw": S_raw, "C": C, "R": R, "S_final": S_final,
                  "c_src": c_src, "c_hist": c_hist, "c_oneoff": c_oneoff, "c_ipo": c_ipo, "c_fresh": c_fresh}.items():
         d[k] = pd.Series(v, index=d.index).where(pool)
     d["pillar_notes"] = notes.where(pool, "")
@@ -607,8 +621,8 @@ def select_fresh(d, cfg, top_syms, day):
     return out[[k for k in cols if k in out.columns]]
 
 
-OUT = ["model_rank", "symbol", "name", "sector", "is_fin", "passed_gates", "gate_fail_reasons", "S_final", "S_raw",
-       "Q", "V", "G", "T", "N", "X", "C", "R", "regime", "M", "risk_reasons", "pillar_notes", "c_src", "c_hist", "c_oneoff", "c_ipo",
+OUT = ["model_rank", "symbol", "name", "sector", "is_fin", "passed_gates", "gate_fail_reasons", "S_final", "S_raw", "mom_rank", "mom_avoid_reason",
+       "Q", "V", "G", "T", "N", "X", "P", "C", "R", "regime", "M", "risk_reasons", "pillar_notes", "c_src", "c_hist", "c_oneoff", "c_ipo",
        "c_fresh", "close", "pe_used", "pe_api", "peer_pe_median", "peg_v", "ev_ebitda_v", "pb_v", "roe_pb",
        "hm_pe_percentile_hist", "hm_pe_hist_days", "roe_3y", "roce_3y", "roa", "margin_slope_8q", "de_v", "de_change",
        "cfo_pat_3y", "promoter_chg_v", "pledge_pct_of_promoter", "surveillance", "band_cuts_recent", "rev_cagr_3y", "pat_cagr_3y", "pat_yoy_median_8q",
@@ -640,7 +654,7 @@ def main():
     out[num_cols] = out[num_cols].round(3)
     out.to_csv(D / "stage1_scores.csv", index=False)
 
-    sel_cols = ["symbol", "sector", "model_rank", "S_final", "Q", "V", "G", "T", "N", "X", "C", "R", "regime", "M"]
+    sel_cols = ["symbol", "sector", "model_rank", "S_final", "Q", "V", "G", "T", "N", "X", "P", "C", "R", "regime", "M"]
     top = d.loc[[s for s, _ in chosen], sel_cols].copy()
     top.insert(0, "slot", range(1, len(top) + 1))
     top.insert(3, "source", "EQUATION")
@@ -673,7 +687,7 @@ def main():
     log.info("Saved %s, %s, %s, %s, %s", D / "stage1_scores.csv", D / "stage1_top15.csv", D / "stage1_fresh.csv",
              D / "stage1_pool.csv", D / "stage1_data_gaps.csv")
     pd.set_option("display.width", 250)
-    print("\n" + top[["slot", "symbol", "sector", "model_rank", "S_final", "Q", "V", "G", "T", "N", "X", "C", "R",
+    print("\n" + top[["slot", "symbol", "sector", "model_rank", "S_final", "Q", "V", "G", "T", "N", "X", "P", "C", "R",
                       "entry_rule", "days_in_top15"]].round(1).to_string(index=False))
     print("\nFresh (outside the Top 15):\n" + (fresh.round(1).to_string(index=False) if len(fresh) else "none"))
     if a.explain:

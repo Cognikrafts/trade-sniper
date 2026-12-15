@@ -104,6 +104,7 @@ def build_step_configs() -> dict[str, dict]:
         "selection": _read_yaml("selection.yaml"),
         "global": _read_yaml("global.yaml"),
         "trade_plan": _read_yaml("trade_plan.yaml"),
+        "momentum": _read_yaml("momentum.yaml"),
     }
 
 

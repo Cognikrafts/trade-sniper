@@ -173,7 +173,7 @@ def universe(cfg, day):
 
 
 def _bt_symbol(args):
-    sym, df, cfg_path, tcfg_path, seed = args
+    sym, df, cfg_path, tcfg_path, seed, mom = args
     cfg = TE.load_cfg(cfg_path)
     import technical_fetch as TF
     tcfg = yaml.safe_load(Path(tcfg_path).read_text(encoding="utf-8"))
@@ -190,16 +190,21 @@ def _bt_symbol(args):
         except Exception:                                      # noqa: BLE001 - one bad window must not stop the run
             continue
         row = {"symbol": sym, "technical_score": tscore, "trend_label": label,
+               "mom_x": mom.get(pd.Timestamp(hist["date"].iloc[-1]), np.nan) if mom is not None else np.nan,
                "dist_sma200_pct": feats.get("dist_sma200_pct"),
                "avg_traded_value_20d_cr": float((hist["close"] * hist["volume"]).tail(20).mean() / 1e7)}
-        out, _ = TE.plan_stock(row, hist, {}, cfg, rng, n_paths=fb["backtest_paths"])
-        rec = {k: out.get(k) for k in PLAN_COLS if k not in ("run_date", "source")}
-        rec.update(run_date=out.get("last_bar"), source="backtest")
-        res = {c: np.nan for c in OUTCOME_COLS}
-        if pd.notna(out.get("entry")):
-            res = outcome(rec, fut, cfg)
-        else:
-            res["fwd_logret"], res["fwd_complete"] = TE.forward(out.get("close", hist["close"].iloc[-1]), fut, H)
+        try:
+            out, _ = TE.plan_stock(row, hist, {}, cfg, rng, n_paths=fb["backtest_paths"])
+            rec = {k: out.get(k) for k in PLAN_COLS if k not in ("run_date", "source")}
+            rec.update(run_date=out.get("last_bar"), source="backtest")
+            res = {c: np.nan for c in OUTCOME_COLS}
+            if pd.notna(out.get("entry")):
+                res = outcome(rec, fut, cfg)
+            else:
+                res["fwd_logret"], res["fwd_complete"] = TE.forward(out.get("close", hist["close"].iloc[-1]), fut, H)
+        except Exception as e:                                 # noqa: BLE001 - one bad window must not stop the run
+            print(f"  skipped {sym} {hist['date'].iloc[-1]:%Y-%m-%d}: {type(e).__name__}: {e}", flush=True)
+            continue
         rows.append({**rec, **res})
     return rows
 
@@ -210,11 +215,13 @@ def backtest(cfg, cfg_path, tcfg_path, day, symbols=None, workers=None):
     if not syms:
         raise SystemExit(f"no Stage-1 files for {day}: run stage1_equation first")
     store = TE.BarStore(day, syms, cfg["bars"]["max_sessions"])
+    import momentum_rank as MR                                # the momentum score each stock had on each past date
+    mom = MR.history(day, cfg["bars"]["max_sessions"], MR.load_cfg(Path(cfg_path).parent / "momentum.yaml"))
     jobs = []
     for k, s in enumerate(syms):
         df = store.bars(s)
         if df is not None and len(df) >= cfg["feedback"]["backtest_min_bars"] + 30:
-            jobs.append((s, df, str(cfg_path), str(tcfg_path), cfg["simulation"]["seed"] + k))
+            jobs.append((s, df, str(cfg_path), str(tcfg_path), cfg["simulation"]["seed"] + k, mom.get(s)))
     workers = workers or max(1, (os.cpu_count() or 2) - 1)
     rows, t0 = [], datetime.now()
     print(f"backtest: {len(jobs)} stocks, after-T1 mode {cfg['calib']['after_t1_mode']}, min_p_t1 {cfg['calib']['min_p_t1']}",
