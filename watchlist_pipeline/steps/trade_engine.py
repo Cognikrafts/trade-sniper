@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import history_metrics as HM  # noqa: E402  (bhavcopy panel + split/bonus adjustment)
 
 ROOT = Path("market_data")
-FEATURES = ["fundamental", "technical", "news", "red_flags", "downtrend", "below_sma200", "extension"]
+FEATURES = ["fundamental", "technical", "news", "red_flags", "downtrend", "below_sma200", "extension", "momentum"]
 MODES = ("breakeven", "t1", "trail")
 
 
@@ -135,6 +135,7 @@ def features(row, news, cfg):
     x["red_flags"] = num(row.get("red_flag_count"))
     x["downtrend"] = float(str(row.get("trend_label", "")).startswith("Downtrend"))
     x["below_sma200"] = float(num(row.get("dist_sma200_pct"), 1.0) < 0)
+    x["momentum"] = clip1(num(row.get("mom_x")))          # momentum_rank.py: -1 (bottom) .. +1 (top of liquid NSE)
     return x, risk
 
 
@@ -411,7 +412,7 @@ def plan_stock(row, df, news, cfg, rng, explain=False, n_paths=None):
     for k in lc["pullback_atr_steps"]:
         entries.append((c0 - k * atr, "limit", f"pullback {k} ATR"))
     kinds = set(lc.get("entry_kinds") or ("market", "limit", "stop"))   # e.g. [market, stop]: no dip-buy plans
-    entries = [e for e in entries if e[1] in kinds]
+    entries = [e for e in entries if e[1] in kinds and e[0] > 0]   # ATR > price (bad split data): no level <= 0
     seen, cand = set(), []
     for E, kind, why in entries:
         E = c0 if kind == "market" else rnd(E, tick)

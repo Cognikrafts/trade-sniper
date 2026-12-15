@@ -48,6 +48,8 @@ model:
     downtrend: -0.030
     below_sma200: -0.015
     extension: -0.040
+    momentum: 0.026                      # momentum_rank.py --calibrate, fitted on 2016-01..2023-11 only (t 3.25):
+                                         # top of liquid NSE (mom_x +1) drifts 0.026 sigma/session above the market
   drift_ref: 0.10
   fundamental_center: 50
   fundamental_scale: 25

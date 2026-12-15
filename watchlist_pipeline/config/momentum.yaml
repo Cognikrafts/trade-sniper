@@ -1,0 +1,29 @@
+# momentum.yaml - price-momentum ranking of every liquid NSE stock (steps/momentum_rank.py).
+#
+# 10-year study (2016-2026, all NSE stocks incl. delisted, buy next open): near the 52-week high, strong 12-month
+# momentum and calm prices did better over the next 5-20 sessions; today's big movers, volatile stocks and stocks
+# at a new 52-week low did worse. The weights below were chosen on 2023-2026 and held up on 2016-2023.
+
+history_sessions: 300                    # bhavcopy sessions read for the daily ranking (52 weeks + margin)
+
+liquidity:
+  min_median_value_20d_cr: 5.0           # median daily traded value over 20 sessions, Rs crore
+  min_price: 20.0
+
+# score = sum of weight x cross-sectional z-score (clipped to +-3)
+weights:
+  near_52w_high: 1.0                     # close / 52-week high
+  mom_12_1: 1.0                          # 12-month return, skipping the last month
+  volatility_60d: -1.0                   # calm stocks did better
+  ret_5d: -0.5                           # last week's spike tends to give some back
+
+# a stock with any of these is not a buy candidate (universe drops it, Stage 1 gate fails it)
+avoid:
+  new_52w_low: true
+  high_vol_top_pct: 10                   # most volatile 10% of liquid stocks
+  spike_5d_top_pct: 5                    # biggest 5-day gainers
+
+calibration:
+  path: trade_model/momentum_calibration.yaml
+  horizon: 20
+  vol_regime_clip: [0.7, 1.6]            # same as trade_plan.yaml simulation.vol_regime_clip

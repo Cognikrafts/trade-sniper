@@ -33,7 +33,8 @@ storage:
       - {path: "reference/"}                          # EQUITY_L.csv, ind_*.csv, holidays/, peer_overrides.csv
       - {path: "raw/tapetide/extras/"}                # extras cache (ttl by file time - times are preserved)
       - {path: "raw/tapetide/usage_month.json"}
-      - {path: "raw/tapetide/", keep_days: 0}         # today's raw fundamentals cache (resume after a failure)
+      - {path: "raw/tapetide/store/"}                 # lasting fundamentals cache (fresh by file time + NSE filings)
+      - {path: "raw/tapetide/", keep_days: 0}         # older per-day cache folders (today's only)
       - {path: "raw/tapetide_price/", keep_days: 0}
       - {path: "raw/newsapi/"}                        # news cache + usage counter
       - {path: "market_context/"}                     # FII/DII + regime history (macro_regime)
@@ -99,9 +100,17 @@ steps:
     expect: ["bhavcopy/nse/BhavCopy_NSE_CM_{ymd}.csv"]   # retried per bhavcopy_wait until this exists
     success_if: outputs                  # today's NSE file is what matters; a BSE failure alone is only logged
 
+  - name: momentum_rank                # every liquid NSE stock ranked on 52w-high / 12-month momentum / calm prices
+    script: momentum_rank.py
+    args: ["--date", "{date}", "--config", "{config:momentum}"]
+    required: false                      # without it the universe is the NSE lists only and Stage 1 P is neutral
+    expect: ["{date}/momentum_rank.csv"]
+
   - name: build_universe
     script: build_universe.py
-    args: ["--date", "{date}"]
+    # --momentum-top: the best N liquid stocks by momentum join the NSE lists. Each costs ~2 Tapetide calls a day
+    # (quote + price bars) once its statements are cached; 400 keeps a normal day near 1,200-1,400 calls.
+    args: ["--date", "{date}", "--momentum-top", "400", "--drop-avoid"]
     required: true
     expect: ["{date}/universe.csv"]
 

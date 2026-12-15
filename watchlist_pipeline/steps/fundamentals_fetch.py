@@ -19,7 +19,11 @@ Extras have their own cache with a per-dataset TTL, a scope (all / top-N of a ra
 call budget guard (`budget:` in config), because the Tapetide plan may allow only ~1,000 calls a month.
     python fundamentals_fetch.py --discover-extras RELIANCE   # probe the extra endpoints, show real layouts
     python fundamentals_fetch.py --calibrate RELIANCE         # units each endpoint really costs (reads /me/usage before/after)
-Raw JSON is cached under raw_dir, so a stopped or quota-limited run resumes without re-spending calls.
+Raw JSON is cached under raw_dir/store (one lasting file per symbol and dataset), so a stopped or quota-limited run
+resumes without re-spending calls, and a stock is re-bought only when its cache is stale: quote after
+output.cache_ttl_days.quote, statements / shareholding after their ttl OR when NSE shows a newer financial-results /
+shareholding filing for the company (corporate_filings from nse_scraper). Statements change four times a year, so
+most stocks cost only the daily quote call.
 
 Layout of this file:  utils -> API client -> payload parsing -> calculations -> discover -> main.
 """
@@ -157,15 +161,91 @@ class Client:
         raise last_err or ApiError(0, "unknown error")
 
 
-def cached_get(client, cfg, refresh, symbol, name, path, validate=None, soft=None, **params):
-    """GET with an on-disk JSON cache. Empty / unexpected responses are NEVER cached:
-    they are retried once, then saved under raw_dir/bad for inspection and reported as an error."""
+STORE = "store"        # raw_dir/store/<SYMBOL>__<name>.json: one lasting file per symbol and dataset
+
+
+def cache_kind(name):
+    """quote | shareholding | statements: the key used in output.cache_ttl_days."""
+    return "statements" if name.startswith("fin_") else name
+
+
+_DATED = {}
+
+
+def cache_file(cfg, symbol, name):
+    """Newest cached copy: the lasting store, or a dated folder (runs before the store wrote only there)."""
     raw = Path(cfg["output"]["raw_dir"])
-    folder = raw / datetime.now().strftime("%Y-%m-%d")
+    if str(raw) not in _DATED:
+        _DATED[str(raw)] = sorted((d for d in raw.glob("????-??-??") if d.is_dir()), reverse=True)
     fname = re.sub(r"[^A-Za-z0-9_.-]", "_", symbol) + f"__{name}.json"
-    f = folder / fname
-    if cfg["output"].get("cache", True) and not refresh and f.exists():
-        data = json.loads(f.read_text(encoding="utf-8"))
+    hits = [p for p in [raw / STORE / fname] + [d / fname for d in _DATED[str(raw)]] if p.exists()]
+    return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
+
+
+def is_fresh(cfg, f, name, filed_at=None):
+    """A cached file is reused while it is younger than its ttl and was saved after the last NSE filing that changes
+    it (financial results for statements, shareholding pattern for shareholding), plus refresh_lag_days so that
+    Tapetide has time to load the new numbers."""
+    if f is None:
+        return False
+    saved = datetime.fromtimestamp(f.stat().st_mtime)
+    ttl = (cfg["output"].get("cache_ttl_days") or {}).get(cache_kind(name), 0)
+    if (datetime.now() - saved).total_seconds() >= float(ttl) * 86400:
+        return False
+    if filed_at is not None:
+        lag = float(cfg["output"].get("refresh_lag_days", 2))
+        if datetime.now() >= filed_at and saved < filed_at + pd.Timedelta(days=lag):
+            return False
+    return True
+
+
+def _norm_name(s):
+    s = re.sub(r"[^a-z0-9 ]", " ", str(s).lower().replace("&", " and "))
+    return " ".join(w for w in s.split() if w not in ("limited", "ltd", "the", "co", "company"))
+
+
+def filing_times(day_dir: Path):
+    """{SYMBOL: {"statements": time, "shareholding": time}}: the newest NSE financial-results and shareholding-pattern
+    dissemination times, from the newest corporate_filings scraped up to this run date (nse_scraper). Companies are
+    matched by name through reference/EQUITY_L.csv. Missing files (NSE blocked) -> {}: then only the ttl applies."""
+    root = day_dir.parent
+    eq = root / "reference" / "EQUITY_L.csv"
+    if not eq.exists():
+        return {}
+    e = pd.read_csv(eq)
+    e.columns = [c.strip() for c in e.columns]
+    by_name = dict(zip(e["NAME OF COMPANY"].map(_norm_name), e["SYMBOL"].astype(str).str.upper()))
+    out = {}
+    for kind, sub, ncol, tcol in (("statements", "financial_results", "COMPANY NAME", "Exchange Dissemination Time"),
+                                  ("shareholding", "shareholding_pattern", "COMPANY", "EXCHANGE DISSEMINATION TIME")):
+        files = sorted((p for p in root.glob(f"*/corporate_filings/{sub}/equity.csv") if p.parent.parent.parent.name
+                        <= day_dir.name), key=lambda p: p.parent.parent.parent.name)
+        if not files:
+            log.info("no NSE %s filings found: %s refresh by ttl only", sub, kind)
+            continue
+        try:
+            f = pd.read_csv(files[-1], encoding="utf-8-sig")
+            f.columns = [c.strip() for c in f.columns]
+            t = pd.to_datetime(f[tcol], format="mixed", dayfirst=True, errors="coerce")
+            f = f.assign(sym=f[ncol].map(_norm_name).map(by_name), t=t).dropna(subset=["sym", "t"])
+            for sym, tt in f.groupby("sym")["t"].max().items():
+                out.setdefault(sym, {})[kind] = tt.to_pydatetime()
+            log.info("NSE %s filings (%s): %d companies matched", sub, files[-1].parent.parent.parent.name,
+                     f["sym"].nunique())
+        except Exception as ex:                              # a changed NSE layout must not stop the fetch
+            log.warning("could not read %s (%s: %s): %s refresh by ttl only", files[-1], type(ex).__name__, ex, kind)
+    return out
+
+
+def cached_get(client, cfg, refresh, symbol, name, path, validate=None, soft=None, filed_at=None, **params):
+    """GET with an on-disk JSON cache that lasts while is_fresh() says so (see output.cache_ttl_days).
+    Empty / unexpected responses are NEVER cached: they are retried once, then saved under raw_dir/bad for
+    inspection and reported as an error."""
+    raw = Path(cfg["output"]["raw_dir"])
+    fname = re.sub(r"[^A-Za-z0-9_.-]", "_", symbol) + f"__{name}.json"
+    hit = cache_file(cfg, symbol, name)
+    if cfg["output"].get("cache", True) and not refresh and is_fresh(cfg, hit, name, filed_at):
+        data = json.loads(hit.read_text(encoding="utf-8"))
         if validate is None or validate(data):
             return data
         log.info("cached %s for %s is empty/invalid -> refetching", name, symbol)
@@ -173,8 +253,8 @@ def cached_get(client, cfg, refresh, symbol, name, path, validate=None, soft=Non
     for attempt in (1, 2):
         data = client.get(path, **params)
         if validate is None or validate(data):
-            folder.mkdir(parents=True, exist_ok=True)
-            f.write_text(json.dumps(data), encoding="utf-8")
+            (raw / STORE).mkdir(parents=True, exist_ok=True)
+            (raw / STORE / fname).write_text(json.dumps(data), encoding="utf-8")
             return data
         if soft is not None and soft(data):      # the API answered, the data is just not there yet: a retry cannot help
             log.info("%s %s: answered without values (not cached, not retried)", symbol, name)
@@ -543,6 +623,11 @@ def run(cfg, args):
     client = Client(cfg)
     remaining, month_remaining = read_quota(client)
     client.calls = 0
+    keep_today = int((cfg.get("budget") or {}).get("daily_reserve", 0) or 0)
+    if isinstance(remaining, (int, float)) and keep_today and not (args.discover or args.discover_extras or args.calibrate):
+        log.info("daily reserve: %d calls kept for later steps (technical) -> %d usable now", keep_today,
+                 max(0, remaining - keep_today))
+        remaining = max(0, remaining - keep_today)
     if args.discover:
         return discover(client, cfg, args.discover)
     if args.discover_extras:
@@ -602,6 +687,7 @@ def run(cfg, args):
     log.info("%d symbols x up to %d calls = up to %d calls (cached symbols are free)",
              len(uni), per_symbol, len(uni) * per_symbol)
 
+    filed = filing_times(Path(inp["universe_csv"]).parent) if cfg["output"].get("refresh_on_filings", True) else {}
     rows, full_rows, stopped_early = [], [], False
     try:
         for i, (_, r) in enumerate(uni.iterrows(), 1):
@@ -613,8 +699,8 @@ def run(cfg, args):
                 break
             errs = []
             do_extras = extras_on and (extras_scope is None or sym in extras_scope)
-            base_cached = (Path(cfg["output"]["raw_dir"]) / datetime.now().strftime("%Y-%m-%d") /
-                           (re.sub(r"[^A-Za-z0-9_.-]", "_", sym) + "__quote.json")).exists()
+            base_cached = all(is_fresh(cfg, cache_file(cfg, sym, n), n, filed.get(sym, {}).get(cache_kind(n)))
+                              for n in ["quote", "shareholding"] + [f"fin_{s}" for s in sections])
             if month_avail is not None and not (base_cached and (not do_extras or X.extras_cached(cfg, sym))):
                 need = per_symbol if do_extras else 2 + len(sections)
                 if client.calls + need > month_avail:
@@ -625,7 +711,8 @@ def run(cfg, args):
 
             def safe(name, path, validate=None, **params):
                 try:
-                    return cached_get(client, cfg, args.refresh, sym, name, path, validate, **params)
+                    return cached_get(client, cfg, args.refresh, sym, name, path, validate,
+                                      filed_at=filed.get(sym, {}).get(cache_kind(name)), **params)
                 except ApiError as e:
                     errs.append(f"{name}:{'empty' if e.status == 200 else e.status}")
                     return None
