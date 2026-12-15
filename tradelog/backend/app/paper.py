@@ -15,6 +15,18 @@ Daily flow (IST, trading days; the VM only runs on trading days)
                session by the plan's after-T1 rule (breakeven / t1 / trail), like the pipeline's model:
                the protective stop starts the session AFTER T1 is hit.
 
+Entry gate (journal step 4), checked when an entry would fire; a blocked plan stays PENDING (one BLOCKED
+event per reason) and may still enter later in its window. In order:
+  weekly drawdown   this week's closed + open P&L <= -paper_weekly_dd_pct % of capital -> none till Monday
+  loss streak       paper_streak_losses losing closes in a row -> none for paper_streak_pause sessions
+  max open          paper_max_open positions already held
+  entries per day   paper_max_entries_day entries already today (pending plans are tried best score_R first)
+  open risk         (entry - stop) x qty of open positions + the new plan > paper_max_open_risk_pct % of capital
+Backtest (Dec 2024-Nov 2026): trades started after a losing streak averaged -0.17R; a streak pause on top of
+the pipeline's Bearish half size took total R from +44 to +89 (settings picked on that data: expect less).
+The other limits cap concentration and loss; they are not expected to raise the average trade.
+Every entry fill logs its slippage vs the plan entry in R (how much a chase costs).
+
 All orders are MARKET CNC orders sent when a level is crossed (the executor keeps the limit and
 stop logic itself, so nothing is left resting in OpenAlgo). Every order checks Analyzer mode.
 The two after-T1 rules not used by a plan run as shadows on the same prices (no orders).
@@ -106,6 +118,14 @@ def cost_R(p: PaperPlan) -> float:
     """Slippage both sides + charges, in R."""
     base = p.entry_price or p.entry
     return (2 * settings.slippage_bps / 1e4 * base + settings.round_trip_cost_pct / 100 * base) / risk_per_share(p)
+
+
+def add_sessions(d: date, n: int) -> date:
+    """d plus n weekdays (holidays not skipped: a pause can end one session early around a holiday)."""
+    while n > 0:
+        d = date.fromordinal(d.toordinal() + 1)
+        n -= d.weekday() < 5
+    return d
 
 
 def market_minutes(a: datetime, b: datetime) -> int:
@@ -309,6 +329,53 @@ class Executor:
     def __init__(self, db: Session, client: OpenAlgo, now: datetime | None = None):
         self.db, self.oa, self.now = db, client, now or now_ist()
         self.blocked: str | None = None   # set when an order was refused (not paper mode)
+        self._acct: dict | None = None    # account state for the entry gate, built once per tick
+
+    # --- entry gate (journal step 4)
+    def _account(self) -> dict:
+        if self._acct is None:
+            today = self.now.date()
+            monday = date.fromordinal(today.toordinal() - today.weekday())
+            held = self.db.query(PaperPlan).filter(PaperPlan.status.in_(HELD)).all()
+            closed = (self.db.query(PaperPlan).filter(PaperPlan.status == "CLOSED", PaperPlan.exit_time.isnot(None))
+                      .order_by(PaperPlan.exit_time).all())
+            streak, pause_until = 0, None
+            for c in closed:                       # same walk as the backtest: reset after each pause
+                r = plan_result(c)["R_net"]
+                if r is None:
+                    continue
+                streak = streak + 1 if r < 0 else 0
+                if settings.paper_streak_losses and streak >= settings.paper_streak_losses:
+                    pause_until, streak = add_sessions(c.exit_time.date(), settings.paper_streak_pause), 0
+            week = sum(plan_result(c)["realised"] or 0 for c in closed if c.exit_time.date() >= monday)
+            for h in held:
+                res = plan_result(h)
+                week += (res["realised"] or 0) + (res["unrealised"] or 0)
+            self._acct = {
+                "open": len(held),
+                "risk": sum(h.open_qty * max((h.entry_price or h.entry) - (h.current_sl or h.sl), 0) for h in held),
+                "entries": self.db.query(PaperPlan).filter(PaperPlan.entry_time >= datetime.combine(today, time(0))).count(),
+                "pause_until": pause_until, "week_pnl": week, "monday": monday}
+        return self._acct
+
+    def _gate(self, p: PaperPlan) -> str | None:
+        """Why this entry may not fire now, or None."""
+        if not settings.paper_gate:
+            return None
+        a, cap, today = self._account(), settings.paper_capital, self.now.date()
+        if settings.paper_weekly_dd_pct and a["week_pnl"] <= -settings.paper_weekly_dd_pct / 100 * cap:
+            return f"weekly drawdown {a['week_pnl']:,.0f} (limit -{settings.paper_weekly_dd_pct:g}%): none till Monday"
+        if a["pause_until"] and today <= a["pause_until"]:
+            return (f"{settings.paper_streak_losses} losses in a row: paused through {a['pause_until']}")
+        if settings.paper_max_open and a["open"] >= settings.paper_max_open:
+            return f"{a['open']} positions open (max {settings.paper_max_open})"
+        if settings.paper_max_entries_day and a["entries"] >= settings.paper_max_entries_day:
+            return f"{a['entries']} entries today (max {settings.paper_max_entries_day})"
+        new = p.qty * max(p.entry - p.sl, 0)
+        if settings.paper_max_open_risk_pct and a["risk"] + new > settings.paper_max_open_risk_pct / 100 * cap:
+            return (f"open risk {a['risk'] + new:,.0f} with this plan > {settings.paper_max_open_risk_pct:g}% "
+                    f"of {cap:,.0f}")
+        return None
 
     def _order(self, p: PaperPlan, side: str, qty: int, ltp: float, reason: str) -> float | None:
         """Send a MARKET order, return the fill price (order status average, else LTP), None on failure."""
@@ -352,10 +419,20 @@ class Executor:
             p.status, p.status_reason = "CANCELLED", f"price {ltp} at/below SL before entry"
             event(self.db, p.plan_id, "CANCELLED", p.status_reason, ltp=ltp)
             return
-        price = self._order(p, "BUY", p.qty, ltp, f"entry ({p.order_type})")
+        why = self._gate(p)
+        if why:
+            if p.status_reason != f"blocked: {why}":       # one event per reason, not one per minute
+                p.status_reason = f"blocked: {why}"
+                event(self.db, p.plan_id, "BLOCKED", why, ltp=ltp)
+            return
+        slip = (ltp - p.entry) / max(p.entry - p.sl, 1e-9)
+        price = self._order(p, "BUY", p.qty, ltp, f"entry ({p.order_type}), {slip:+.2f}R vs plan entry")
         if price is None:
             return
-        p.status, p.entry_price, p.entry_time = "OPEN", price, self.now
+        a = self._account()
+        a["open"], a["entries"] = a["open"] + 1, a["entries"] + 1
+        a["risk"] += p.qty * max(price - p.sl, 0)
+        p.status, p.status_reason, p.entry_price, p.entry_time = "OPEN", None, price, self.now
         p.filled_qty = p.open_qty = p.qty
         p.current_sl, p.high_since_entry, p.low_since_entry, p.first_hit = p.sl, price, price, "none"
         f1 = p.qty_t1 / p.qty if p.qty else 1.0
@@ -433,6 +510,9 @@ class Executor:
             return {"plans": 0}
         ltps = self.oa.quotes(sorted({p.symbol for p in plans}))
         done = 0
+        # held positions first (exits free risk), then pending entries best score_R first (the daily cap and the
+        # open-risk limit then keep the best plans)
+        plans.sort(key=lambda p: (p.status == "PENDING", -(_num((p.context or {}).get("score_R")) or 0)))
         for p in plans:
             ltp = ltps.get(p.symbol)
             if ltp is None:
@@ -470,7 +550,9 @@ def _end_of_day(db: Session, today: date) -> dict:
                 continue
             p.sessions_waiting += 1
             if p.sessions_waiting >= p.entry_window:
-                p.status, p.status_reason, p.first_hit = "EXPIRED", "entry not reached in time", "none"
+                why = (p.status_reason or "")
+                why = f"expired while {why}" if why.startswith("blocked") else "entry not reached in time"
+                p.status, p.status_reason, p.first_hit = "EXPIRED", why[:200], "none"
                 p.updated_at = clock()
                 event(db, p.plan_id, "EXPIRED", p.status_reason)
                 counts["expired"] += 1

@@ -48,8 +48,11 @@ model:
     downtrend: -0.030
     below_sma200: -0.015
     extension: -0.040
-    momentum: 0.026                      # momentum_rank.py --calibrate, fitted on 2016-01..2023-11 only (t 3.25):
-                                         # top of liquid NSE (mom_x +1) drifts 0.026 sigma/session above the market
+    momentum: 0.0                        # OFF. Fitted value 0.026 (momentum_rank.py --calibrate, 2016-01..2023-11, t 3.25)
+                                         # ranks stocks well, but as plan drift it made plans worse out of sample
+                                         # (backtest Dec 2024-Nov 2026, actionable plans: -0.031R vs +0.002R without it).
+                                         # Momentum still works through Stage 1 (pillar P, avoid gate) and the universe.
+                                         # x_momentum is still recorded, so feedback calibrate can refit it from outcomes.
   drift_ref: 0.10
   fundamental_center: 50
   fundamental_scale: 25
@@ -127,6 +130,11 @@ macro:
   green_at: 60                           # M >= this (or effective label risk_on) -> GREEN
   red_at: 40                             # M <= this (or effective label risk_off) -> RED
   size_mult: {GREEN: 1.0, AMBER: 0.75, RED: 0.5}
+  # Price regime (momentum_rank -> price_regime.json, Notion step 1 rebuilt from bhavcopy). A CAP on the size, not
+  # multiplied with the light. Backtest Dec 2024-Nov 2026, actionable plans: Bearish days -0.25R (313 plans) vs
+  # Bullish +0.15R; half size on Bearish days: total +3 R -> +43 R. Not statistically solid (t ~ -1.1, three bear
+  # episodes), so half size, not a block; paper trades decide whether Bearish should become 0.
+  price_regime_mult: {Bullish: 1.0, Sideways: 1.0, Bearish: 0.5}
   high_beta: 1.2                         # hm_beta_1y at or above this ...
   high_beta_red_mult: 0.5                # ... gets this extra size multiplier on a RED day
   weak_link_below: 35                    # stock's linked world index score (x_global_link) below this ...
