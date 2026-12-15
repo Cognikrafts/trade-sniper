@@ -146,6 +146,7 @@ fetch_secret() {
   local tmp
   tmp=$(mktemp)
   if gcloud secrets versions access latest --secret="$1" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    sed -i 's/\r$//' "$tmp" # a .env saved on Windows has CRLF endings; sh `.` breaks on them
     install -m "$3" -o "$4" -g "$4" "$tmp" "$2"
   else
     note "secret $1 has no value yet: add it (see README), then rerun this script"

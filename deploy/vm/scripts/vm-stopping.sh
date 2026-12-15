@@ -7,7 +7,11 @@ reason=$(cat $STOP_REASON 2>/dev/null)
 if [ -z "$reason" ]; then
   hm=$(now_hm)
   if [ -n "${FALLBACK_STOP_TIME:-}" ] && [ "${hm:0:2}" = "${FALLBACK_STOP_TIME:0:2}" ]; then
-    reason="schedule fallback stop ($FALLBACK_STOP_TIME): day-end did not power off earlier"
+    if [ -f "$NO_AUTO_STOP" ]; then
+      reason="schedule fallback stop ($FALLBACK_STOP_TIME): stay-on marker was set, so day-end kept the VM on"
+    else
+      reason="schedule fallback stop ($FALLBACK_STOP_TIME): day-end did not power off earlier"
+    fi
   else
     reason="manual stop or GCP maintenance"
   fi

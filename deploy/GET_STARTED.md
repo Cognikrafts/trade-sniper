@@ -258,6 +258,28 @@ gcloud storage cp NSE_holidays_2027.csv "gs://$B/market_data/reference/holidays/
 ```
 Until then the "VM up" message and the Friday evening check remind you.
 
+### D4. NSE pages from your PC (recommended)
+NSE's website answers **HTTP 403 to Google Cloud IPs**, so the VM cannot scrape nseindia.com (bhavcopy from
+nsearchives still works). Without help the VM rebuilds the 7 attention lists (gainers, losers, volume, upper band,
+52-week high/low, most active) from the bhavcopy, and the plan is still made, but **FII/DII, board meetings,
+results, shareholding and pledges are missing** that day. Your home IP is allowed, so let the PC scrape the pages
+every trading evening and upload them; the VM's next 07:00 run finds them and skips its own scraper.
+
+Test once by hand (needs `gcloud auth login` and the repo's `.venv`):
+```powershell
+powershell -ExecutionPolicy Bypass -File "$HOME\Documents\trade-sniper\deploy\pc\nse-pages-upload.ps1"
+```
+Then schedule it at 19:30 Mon-Fri. `StartWhenAvailable` runs it later if the PC was off at 19:30; before 16:00 it
+scrapes the previous trading day, so a morning catch-up before 07:00 still helps:
+```powershell
+$a = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$HOME\Documents\trade-sniper\deploy\pc\nse-pages-upload.ps1`""
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 19:30
+$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+Register-ScheduledTask -TaskName "trade-sniper NSE pages" -Action $a -Trigger $t -Settings $s
+```
+Logs: `watchlist_pipeline\data\market_data\logs\pc_upload\`. The VM's pipeline log says which lists came
+from NSE and which from the bhavcopy (`build_universe ... list sources`).
+
 ---
 
 ## Part E. First boot on the weekend (VM kept on)
@@ -455,6 +477,7 @@ calls that day; the flow is still tested end to end.
 | Bot silent | is tradelog still running on your PC with the same bot? `sudo stack logs backend` on the VM |
 | "Paper orders stopped … Turn Analyzer mode ON" | turn it on in the OpenAlgo UI. No orders are sent until you do |
 | Pipeline ran the 3-year backfill | `market_data/bhavcopy/_BOOTSTRAP_DONE` wasn't uploaded (DATA_UPLOAD.md step 5) |
+| Pipeline: `nse_scraper` pages all fail (ERR_HTTP2_PROTOCOL_ERROR / 403) | expected on the VM: NSE blocks cloud IPs. The scraper gives up after 2 pages and the lists come from the bhavcopy; set up D4 for the full data |
 | VM powers off on a weekday | holiday file missing for the year, or the day is in it: `sudo journalctl -u google-startup-scripts -b` |
 
 ## Undo

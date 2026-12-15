@@ -613,6 +613,20 @@ def list_plan(cfg, args):
     print(f"\n{n} files from {len(selected_keys(cfg, args))} pages")
 
 
+def outputs_present(pcfg, out_dir: Path) -> bool:
+    """True when every file this page would write is already there (e.g. uploaded from a PC whose IP NSE allows):
+    the page is then skipped without opening the browser."""
+    if "apis" in pcfg:
+        rels = [a["out"] for a in pcfg["apis"]]
+    elif "targets" in pcfg:
+        rels = [tg["out"] for tg in pcfg["targets"]]
+    else:                                                    # all_tabs: file names depend on the tabs found
+        d = out_dir / pcfg["all_tabs"]["dir"]
+        return (d.is_dir() and any(f.stat().st_size > 0 for f in d.glob("*.csv"))) or \
+            ((out_dir / pcfg["all_tabs"]["default_file"]).exists())
+    return all((out_dir / r).exists() and (out_dir / r).stat().st_size > 0 for r in rels)
+
+
 def run(cfg, args):
     if args.list:
         return list_plan(cfg, args)
@@ -634,8 +648,21 @@ def run(cfg, args):
         manifest = Manifest(out_dir / "manifest.csv")
         failed, ua_index = [], random.randrange(len(cfg["user_agents"]))
         t = cfg["timing"]
+        # NSE blocks whole IP ranges (e.g. cloud VMs get HTTP 403 / ERR_HTTP2_PROTOCOL_ERROR on every page).
+        # After this many pages in a row fail with nothing saved in the run, the rest are skipped, not retried.
+        give_up_after = int(t.get("give_up_after_failed_pages", 2) or 0)
+        streak, any_ok, blocked = 0, False, False
         for key in keys:
             pcfg, ok = cfg["pages"][key], False
+            if not args.force and outputs_present(pcfg, out_dir):
+                log.info("[%s] files already present for %s -> skipped", key, day)
+                manifest.add(key, "", "", "", 0, 0, "exists", "all files present before the run")
+                any_ok = True
+                continue
+            if blocked:
+                failed.append(key)
+                manifest.add(key, "", "", "", 0, 0, "page_failed", "skipped: site blocked this machine")
+                continue
             for attempt in range(1, t["attempts"] + 1):
                 base = cfg["bases"][(attempt - 1) % len(cfg["bases"])]
                 try:
@@ -655,6 +682,13 @@ def run(cfg, args):
                 log.error("[%s] gave up", key)
                 failed.append(key)
                 manifest.add(key, "", "", "", 0, 0, "page_failed", "all attempts failed")
+                streak += 1
+                if give_up_after and not any_ok and streak >= give_up_after:
+                    blocked = True
+                    log.error("first %d pages all failed: NSE is blocking this machine (cloud IPs get HTTP 403) -> "
+                              "skipping the remaining pages; build_universe falls back to bhavcopy lists", streak)
+            else:
+                streak, any_ok = 0, True
             time.sleep(rand_between(t["page_pause_s"]))
         session.close()
 

@@ -29,6 +29,8 @@ timing:
   content_wait_s: 45          # wait for a Download button / table to appear
   tab_wait_s: [3, 5]          # pause after each tab click (random in this range)
   page_pause_s: [3, 6]        # pause between pages
+  give_up_after_failed_pages: 2   # NSE blocks cloud IPs outright: after this many pages in a row fail (and none
+                                  # worked yet), skip the rest. 0 = always try every page
 
 tabs:
   max_label_len: 40
