@@ -189,7 +189,7 @@ class BrowserSession:
         page = ctx.new_page()
         if self.warmed != base:
             page.goto(base, wait_until="domcontentloaded", timeout=60000)
-            time.sleep(random.uniform(2, 4))
+            time.sleep(rand_between(self.cfg["timing"].get("warmup_s", [2, 4])))
             self.warmed = base
         return page
 
@@ -399,7 +399,7 @@ def click_tab(page, cfg, tab):
     if urlparse(page.url).path != before:
         log.warning("clicking '%s' navigated away (%s) -> going back", tab["label"], page.url)
         page.go_back(wait_until="domcontentloaded")
-        time.sleep(2)
+        time.sleep(rand_between(cfg["timing"].get("settle_s", [2, 2])))
         return False
     return True
 
@@ -415,7 +415,7 @@ def scrape_page(session, cfg, key, pcfg, base, ua_index, out_dir, manifest, args
         resp = page.goto(base + pcfg["path"], wait_until="domcontentloaded", timeout=60000)
         check_block(page, resp)
         wait_for_content(page, cfg, cfg["timing"]["content_wait_s"])
-        time.sleep(2)
+        time.sleep(rand_between(cfg["timing"].get("settle_s", [2, 2])))
 
         tabs = list_tabs(page, cfg)
         log.info("[%s] tabs accepted: %s | rejected: %s", key,
@@ -490,7 +490,8 @@ def scrape_api_page(session, cfg, key, pcfg, base, ua_index, out_dir, manifest, 
     try:
         resp = page.goto(base + pcfg["path"], wait_until="domcontentloaded", timeout=60000)
         check_block(page, resp)
-        time.sleep(3)
+        time.sleep(rand_between(cfg["timing"].get("settle_s", [3, 3])))
+        fetched = 0
         for api in pcfg["apis"]:
             rel, out = api["out"], out_dir / api["out"]
             if out.exists() and out.stat().st_size > 0 and not args.force:
@@ -499,6 +500,9 @@ def scrape_api_page(session, cfg, key, pcfg, base, ua_index, out_dir, manifest, 
                 skipped += 1
                 continue
             url = fill_api_url(api["url"], day, api.get("lookback_days"))
+            if fetched:                                  # never two feed requests back to back
+                time.sleep(rand_between(cfg["timing"].get("api_gap_s", [0, 0])))
+            fetched += 1
             try:
                 res = page.evaluate("""async u => { const r = await fetch(u, {credentials: 'include'});
                                        return {status: r.status, text: await r.text()}; }""", url)
@@ -652,6 +656,7 @@ def run(cfg, args):
         # After this many pages in a row fail with nothing saved in the run, the rest are skipped, not retried.
         give_up_after = int(t.get("give_up_after_failed_pages", 2) or 0)
         streak, any_ok, blocked = 0, False, False
+        started = False
         for key in keys:
             pcfg, ok = cfg["pages"][key], False
             if not args.force and outputs_present(pcfg, out_dir):
@@ -663,6 +668,11 @@ def run(cfg, args):
                 failed.append(key)
                 manifest.add(key, "", "", "", 0, 0, "page_failed", "skipped: site blocked this machine")
                 continue
+            if not started:                              # random start, only when a request is really made
+                d = rand_between(t.get("start_delay_s", [0, 0]))
+                log.info("starting in %.0f s (random start delay)", d)
+                time.sleep(d)
+                started = True
             for attempt in range(1, t["attempts"] + 1):
                 base = cfg["bases"][(attempt - 1) % len(cfg["bases"])]
                 try:
@@ -689,7 +699,12 @@ def run(cfg, args):
                               "skipping the remaining pages; build_universe falls back to bhavcopy lists", streak)
             else:
                 streak, any_ok = 0, True
-            time.sleep(rand_between(t["page_pause_s"]))
+            if random.random() < float(t.get("long_break_chance", 0) or 0):
+                d = rand_between(t["long_break_s"])
+                log.info("longer break: %.0f s", d)
+            else:
+                d = rand_between(t["page_pause_s"])
+            time.sleep(d)
         session.close()
 
     manifest.write()

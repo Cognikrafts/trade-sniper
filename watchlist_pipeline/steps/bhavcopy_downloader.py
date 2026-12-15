@@ -103,6 +103,9 @@ def setup_logging():
         log.addHandler(h)
 
 
+POLITE_S = (3.0, 8.0)  # random wait between two files (a daily run fetches ~3; only the one-time backfill fetches many)
+
+
 def fetch(session, url, referer, max_attempts=4):
     """Return bytes, or None if the file does not exist (404). Raises after repeated failures."""
     last = "unknown"
@@ -257,7 +260,7 @@ def run(start, end, sources, force, weekends=False):
                 log.error("%s FAILED: %s", tag, e)
                 counts["failed"] += 1
                 failures.append(f"{name}:{day}")
-            time.sleep(random.uniform(1.0, 2.5))      # be polite
+            time.sleep(random.uniform(*POLITE_S))     # be polite, at an irregular pace
 
     log.info("=== done: %s | failures: %s ===", counts, failures or "none")
     return 1 if failures else 0
