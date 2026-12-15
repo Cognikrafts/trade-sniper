@@ -84,7 +84,7 @@ def macro_view(day, mc):
     """Market light and world-index context for the day."""
     v = {"light": "AMBER", "M": None, "label": "neutral", "global_score": None, "flows_score": None,
          "breadth_score": None, "gift_pct": None, "us_day_pct": None, "asia_day_pct": None, "notes": [], "indices": None,
-         "price_regime": None, "price_bias": None}
+         "price_regime": None, "price_bias": None, "date": day}
     pf = TE.ROOT / day / "price_regime.json"                  # momentum_rank step: Notion step-1 bias from prices
     if pf.exists():
         pr = json.loads(pf.read_text(encoding="utf-8"))
@@ -112,6 +112,19 @@ def macro_view(day, mc):
         if len(gift) and pd.notna(gift["change_pct"].iloc[0]):
             v["gift_pct"] = float(gift["change_pct"].iloc[0])
     return v
+
+
+def results_sessions(days_to_results, day):
+    """Sessions from the run date to the company's next results date (weekdays; 0 = results on the run date
+    itself). None when the date is unknown or already past."""
+    try:
+        d = float(days_to_results)
+    except (TypeError, ValueError):
+        return None
+    if not np.isfinite(d) or d < 0:
+        return None
+    d0 = np.datetime64(str(day)[:10], "D")
+    return int(np.busday_count(d0, d0 + int(d)))
 
 
 def overlay(plan, row, mv, mc):
@@ -158,8 +171,14 @@ def overlay(plan, row, mv, mc):
     q = int(math.floor((plan.get("qty") or 0) * mult))
     o["final_qty"] = q
     o["final_qty_t1"] = q if q <= 1 else int(math.ceil(q * 0.5))
+    rs = results_sessions(row.get("days_to_results"), mv["date"])
+    rb = mc.get("results_blackout_sessions") or 0
     if act == "WATCH":
         o["macro_action"] = "WATCH"
+    elif rb and rs is not None and rs <= rb:
+        o["macro_action"] = "WATCH"
+        due = (pd.Timestamp(str(mv["date"])[:10]) + pd.Timedelta(days=int(float(row["days_to_results"])))).date()
+        o["macro_note"].append(f"results due {due}: no new entry within {rb} sessions of results")
     elif mult < mc["skip_size_below"] or q < 1:
         o["macro_action"] = "SKIP"
         o["macro_note"].append("size too small after the macro cut")
@@ -211,7 +230,8 @@ def write_md(path, day, out, mv, cal, lc=None):
                  f"{(f'{r.be_p_t1:.0%}' if pd.notna(getattr(r, 'be_p_t1', np.nan)) else '–')} | {fmt(r.exp_days_t1, 0)} | "
                  f"{int(r.final_qty)} ({int(r.final_qty_t1)}/{int(r.final_qty - r.final_qty_t1)}) | {why} |")
     L += ["", "TAKE = full size · TAKE_REDUCED = size cut by the market light / beta / world-index link · "
-          "WAIT = skip today, re-check tomorrow · WATCH = plan is weak · SKIP = no plan passes the rules.",
+          "WAIT = skip today, re-check tomorrow · WATCH = plan is weak or results are due within the blackout · "
+          "SKIP = no plan passes the rules.",
           "", "_Model output for research, not investment advice._"]
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
 
