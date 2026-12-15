@@ -334,10 +334,20 @@ def evaluate_entry(sim, mu, c0, entry, kind, stops, targets_fn, ctx, cfg, keep_a
         cost_R = cc["round_trip_pct"] / 100 * entry / risk
         pen = ctx["results_penalty"] + (cc["reach_penalty_R"] * np.maximum(0.0, cc["min_p_t2"] - p_t2) if f1 < 1 else 0.0)
         score = p_fill * (ev - cost_R - cc["risk_aversion"] * sd - pen)
+        # break-even P(T1) of a plain "win at T1 / lose at SL" trade, costs included: the edge is how far the
+        # calibrated P(T1) sits above it (a 0.4R target needs ~72%; a 1R target ~51%)
+        rr = (T[:, None] - entry) / risk                                           # (M, 1)
+        be = (1 + cost_R) / (1 + rr)
+        edge = p_t1 - be
         valid = (T[None, :] >= T[:, None] + lc["min_t1_t2_gap_r"] * risk) \
             & (T[:, None] >= entry + lc["min_rr_t1"] * risk) \
-            & (T[:, None] >= entry * (1 + lc["min_t1_pct"] / 100)) \
-            & (p_t1 >= cal["min_p_t1"])
+            & (T[:, None] >= entry * (1 + lc["min_t1_pct"] / 100))
+        if lc.get("selection", "p_t1") == "edge":
+            valid = valid & (edge >= lc.get("min_edge_p_t1", 0.0))
+            if kind == "limit" and lc.get("limit_t1_above_close", False):
+                valid = valid & (T[:, None] > c0)          # a dip-buy whose T1 is below today's price is not a plan
+        else:                                              # legacy: only plans with a high P(T1) (near targets)
+            valid = valid & (p_t1 >= cal["min_p_t1"])
         score = np.where(valid, score, -np.inf)
         order = np.argsort(score, axis=None)[::-1]
         for flat in (order[:200] if keep_all else order[:1]):
@@ -349,6 +359,7 @@ def evaluate_entry(sim, mu, c0, entry, kind, stops, targets_fn, ctx, cfg, keep_a
             plans.append({"entry": entry, "sl": S, "t1": T[i], "t2": T[j], "kind": kind, "p_fill": p_fill,
                           "p_sl_raw": p_sl_raw[i, 0], "p_sl": float(platt(p_sl_raw[i, 0], cal["platt_sl"])),
                           "p_t1_raw": p_t1_raw[i, 0], "p_t1": float(p_t1[i, 0]), "p_t2": p_t2[i, j],
+                          "be_p_t1": float(be[i, 0]), "edge_p_t1": float(edge[i, 0]),
                           "ev_R": ev[i, j], "std_R": sd[i, j], "cost_R": cost_R, "score": score[i, j],
                           "cost": -score[i, j], "exp_days": float(exit_day[:, i, j].mean()), "mu": mu,
                           "exp_days_t1": float(np.median(d1)) if len(d1) else np.nan,
@@ -399,6 +410,8 @@ def plan_stock(row, df, news, cfg, rng, explain=False, n_paths=None):
             entries.append((s + lc["entry_buffer_atr"] * atr, "stop", "breakout above resistance"))
     for k in lc["pullback_atr_steps"]:
         entries.append((c0 - k * atr, "limit", f"pullback {k} ATR"))
+    kinds = set(lc.get("entry_kinds") or ("market", "limit", "stop"))   # e.g. [market, stop]: no dip-buy plans
+    entries = [e for e in entries if e[1] in kinds]
     seen, cand = set(), []
     for E, kind, why in entries:
         E = c0 if kind == "market" else rnd(E, tick)
@@ -410,8 +423,9 @@ def plan_stock(row, df, news, cfg, rng, explain=False, n_paths=None):
         st = [s - lc["stop_buffer_atr"] * atr for s in levels if s < E - lc["min_stop_atr"] * atr]
         st += [E - k * atr for k in lc["stop_atr_steps"]]
         st = {rnd(s, tick, "down") for s in st if s > 0}
+        max_stop = lc.get("max_stop_atr") or float("inf")         # support-based stops are capped too
         return sorted(s for s in st if lc["min_risk_pct"] <= (E - s) / E * 100 <= lc["max_risk_pct"]
-                      and E - s >= lc["min_stop_atr"] * atr)
+                      and lc["min_stop_atr"] * atr <= E - s <= max_stop * atr + 1e-9)
 
     def targets_for(E, risk):
         t = [r - lc["target_buffer_atr"] * atr for r in levels]
@@ -429,7 +443,11 @@ def plan_stock(row, df, news, cfg, rng, explain=False, n_paths=None):
     plans.sort(key=lambda p: -p["score"])
     if not plans:
         out.update(action="AVOID")
-        out["notes"].append(f"no plan with P(T1) >= {cal['min_p_t1']:.0%} and the risk rules")
+        if lc.get("selection", "p_t1") == "edge":
+            out["notes"].append(f"no plan with T1 >= {lc['min_rr_t1']}R, stop <= {lc.get('max_stop_atr')} ATR / "
+                                f"{lc['max_risk_pct']}% and an edge >= {lc.get('min_edge_p_t1', 0):.0%} over break-even")
+        else:
+            out["notes"].append(f"no plan with P(T1) >= {cal['min_p_t1']:.0%} and the risk rules")
         return out, []
     best = plans[0]
     E, S = best["entry"], best["sl"]
@@ -440,11 +458,16 @@ def plan_stock(row, df, news, cfg, rng, explain=False, n_paths=None):
                qty=best["qty"], qty_t1=best["qty_t1"], qty_t2=best["qty"] - best["qty_t1"],
                p_fill=round(best["p_fill"], 3), p_t1=round(best["p_t1"], 3), p_t1_raw=round(best["p_t1_raw"], 3),
                p_sl=round(best["p_sl"], 3), p_sl_raw=round(best["p_sl_raw"], 3), p_t2=round(best["p_t2"], 3),
+               be_p_t1=round(best["be_p_t1"], 3), edge_p_t1=round(best["edge_p_t1"], 3),
                ev_R=round(best["ev_R"], 3), cost_R=round(best["cost_R"], 3), score_R=round(best["score"], 3),
                cost=round(best["cost"], 3), exp_days=round(best["exp_days"], 1),
                exp_days_t1=best["exp_days_t1"], p75_days_t1=best["p75_days_t1"])
     if out["qty_t2"] == 0:
         out["notes"].append("1 share: all sold at T1")
+    if best["kind"] == "limit":
+        out["notes"].append(f"only if it dips to {E:.2f} (now {c0:.2f})")
+    elif best["kind"] == "stop":
+        out["notes"].append(f"only if it rises to {E:.2f} (now {c0:.2f})")
 
     d = cfg["decision"]
     liq = row.get("avg_traded_value_20d_cr")

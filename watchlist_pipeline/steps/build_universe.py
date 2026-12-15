@@ -10,6 +10,8 @@ Inputs (market_data/<date>/):
     gainers.csv  losers.csv  volume_gainers.csv  upper_band_hitters.csv
     52_week_high.csv  52_week_low.csv  most_active/mainboard.csv
     most_active/sme.csv  most_active/etf.csv          (used only to exclude SME / ETF symbols)
+    A list whose file is missing (NSE blocks the cloud VM) is rebuilt from the bhavcopy (bhav_lists.py);
+    --lists bhavcopy always does that, --lists pages never does.
 Optional but recommended:
     market_data/bhavcopy/nse/BhavCopy_NSE_CM_<YYYYMMDD>.csv
     -> gives reliable turnover, series (EQ), and all-day-locked (circuit) detection.
@@ -33,6 +35,9 @@ from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bhav_lists  # noqa: E402
 
 ROOT = Path("market_data")
 
@@ -157,21 +162,36 @@ def load_bhavcopy(day: str):
 
 
 # ------------------------------------------------------------------ main logic
-def build(day: str, min_turnover_cr: float, allowed_series: list):
+def build(day: str, min_turnover_cr: float, allowed_series: list, lists_mode: str = "auto"):
     day_dir = ROOT / day
     if not day_dir.exists():
         sys.exit(f"Folder not found: {day_dir}")
 
     names, page_turnover = {}, {}
-    list_members = {}
+    list_members, source = {}, {}
+    derived = None
 
-    # 1. read every list
+    # 1. read every list (NSE page file, or the same list rebuilt from the bhavcopy)
     for lname, rel in LISTS.items():
         p = day_dir / rel
-        if not p.exists():
+        if p.exists() and lists_mode != "bhavcopy":
+            df = read_csv(p)
+            source[lname] = "nse"
+        elif lists_mode == "pages":
             log.warning("[%s] file missing: %s", lname, rel)
             continue
-        df = read_csv(p)
+        else:
+            if derived is None:
+                derived = bhav_lists.derive(day, ROOT, min_turnover_cr=min_turnover_cr)
+                if derived:
+                    bhav_lists.write(derived, day_dir)
+            if lname not in derived:
+                log.warning("[%s] file missing (%s) and no bhavcopy list", lname, rel)
+                continue
+            if lists_mode == "auto":
+                log.warning("[%s] NSE page file missing (%s) -> using the bhavcopy list", lname, rel)
+            df = derived[lname]
+            source[lname] = "bhavcopy"
         scol = find_col(df, SYMBOL_COLS)
         if scol is None:
             log.error("[%s] no symbol column found in %s; columns: %s", lname, rel, list(df.columns))
@@ -196,6 +216,7 @@ def build(day: str, min_turnover_cr: float, allowed_series: list):
 
     if not list_members:
         sys.exit("No list files could be read. Run with --inspect to see what was found.")
+    log.info("list sources: %s", source)
 
     # 2. attention count (BEFORE any filtering)
     all_syms = sorted(set().union(*list_members.values()))
@@ -286,6 +307,9 @@ if __name__ == "__main__":
     ap.add_argument("--inspect", action="store_true", help="show detected columns per file and exit")
     ap.add_argument("--min-turnover-cr", type=float, default=5.0, help="liquidity floor in Rs crore (default 5)")
     ap.add_argument("--series", nargs="+", default=["EQ"], help="allowed NSE series (default EQ)")
+    ap.add_argument("--lists", choices=["auto", "pages", "bhavcopy"], default="auto",
+                    help="auto: NSE page files, bhavcopy lists for missing ones (default); "
+                         "pages: page files only; bhavcopy: always rebuild the lists from the bhavcopy")
     a = ap.parse_args()
 
     day = a.date or latest_date_dir()
@@ -294,4 +318,4 @@ if __name__ == "__main__":
     if a.inspect:
         inspect(ROOT / day)
     else:
-        build(day, a.min_turnover_cr, [s.upper() for s in a.series])
+        build(day, a.min_turnover_cr, [s.upper() for s in a.series], a.lists)

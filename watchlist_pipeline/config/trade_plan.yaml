@@ -4,7 +4,12 @@
 #
 # Trade rules (long-only swing trades):
 #   * Entry order (market / limit at support / buy-stop above resistance) valid for `entry_window_days`.
-#   * T1 must be EASY: only plans whose calibrated P(T1 before SL) >= min_p_t1 are allowed (target: >= 70% real hits).
+#   * selection: edge (default) -> T1 at least min_rr_t1 x the risk; a plan must have a calibrated P(T1) at least
+#     min_edge_p_t1 above its break-even ("needs" = (1 + costs/R) / (1 + T1/R)) and the best expected R after costs.
+#     selection: p_t1 (old)       -> only plans with P(T1) >= min_p_t1, which forces near targets (0.35-0.5R) and
+#     wide stops: a high hit rate that needed ~72% just to break even. Backtest 2026-12-15 (78 stocks, 3 years):
+#     old -0.075R / trade, edge rules -0.083R / trade: neither has an edge yet, but the edge rules say so honestly.
+#   * LIMIT (dip-buy) plans need T1 above the last close (limit_t1_above_close), and the calls say "only if it dips".
 #   * At T1 sell half (rounded up). The stop on the rest then moves by `after_t1.mode`:
 #       breakeven  -> SL to entry: the rest can no longer lose
 #       t1         -> SL to T1: locks the T1 gain on the rest too
@@ -78,13 +83,20 @@ levels:
   stop_buffer_atr: 0.25
   stop_atr_steps: [1.0, 1.5, 2.0, 2.5, 3.0]
   target_buffer_atr: 0.10
-  target_r_steps: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
+  target_r_steps: [1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
   target_atr_steps: [0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
   min_stop_atr: 0.8
   min_risk_pct: 1.0
   max_risk_pct: 9.0
-  min_p_t1: 0.70                         # HARD RULE (starting value; feedback raises it if real T1 hits fall short)
-  min_rr_t1: 0.35                        # T1 >= 0.35R: with no drift P(T1 before SL) <= 1/(1+0.35) = 74%; 0.5R caps it at 67%
+  selection: edge                        # edge | p_t1 (old rules; see the header)
+  min_edge_p_t1: 0.0                     # edge mode: calibrated P(T1) - break-even P(T1) must be at least this
+                                         # (alone it did not help in the backtest; with min_score_R it is the sanity check)
+  max_stop_atr: 3.0                      # stops (support-based ones too) at most this many ATR below entry
+  limit_t1_above_close: true             # a dip-buy whose T1 is at or below the last close is not offered
+  entry_kinds: [market, limit, stop]     # drop "limit" to stop offering dip-buy plans
+  min_p_t1: 0.70                         # selection p_t1 only: HARD RULE (feedback tunes it toward 70% real hits)
+  min_rr_t1: 1.0                         # T1 >= 1R (was 0.35R: with no drift P(T1 before SL) <= 1/(1+0.35) = 74%,
+                                         # so a "70%" plan was a coin toss dressed up)
   min_t1_pct: 1.0
   min_t1_t2_gap_r: 0.75
   t1_exit_fraction: 0.5

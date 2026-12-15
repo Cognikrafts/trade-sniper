@@ -6,7 +6,8 @@
 
 Run from the folder that contains market_data/ (the pipeline does this). Steps:
   1. learning loop first (trade_feedback daily): replay earlier plans on the bars that followed, refit the
-     calibration, retune min_p_t1 toward a real 70% T1 hit rate and pick the best after-T1 stop rule;
+     calibration (with selection: p_t1 also retune min_p_t1 toward a real 70% T1 hit rate) and pick the best
+     after-T1 stop rule;
   2. plans for every stock in stage1_top15.csv (+ stage1_fresh.csv) with the engine in trade_engine.py, on
      split/bonus-adjusted bhavcopy bars;
   3. global overlay from market_regime_today.json + global/global_indices.csv: market light (GREEN/AMBER/RED),
@@ -159,12 +160,20 @@ def fmt(x, d=2):
     return "–" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:,.{d}f}"
 
 
-def write_md(path, day, out, mv, cal):
+def rules_text(cal, lc):
+    if (lc or {}).get("selection", "p_t1") == "edge":
+        return (f"Rules: T1 at least {lc['min_rr_t1']}× the risk, stop at most {lc.get('max_stop_atr')} ATR / "
+                f"{lc['max_risk_pct']}% away; a plan needs a calibrated P(T1) at least "
+                f"{lc.get('min_edge_p_t1', 0):.0%} above its break-even (\"needs\") and the best expected R after costs.")
+    return f"Rules: T1 only if calibrated P(T1 before SL) ≥ {cal['min_p_t1']:.0%}."
+
+
+def write_md(path, day, out, mv, cal, lc=None):
     L = [f"# Trade plan · {day}", "",
          f"**Market light: {mv['light']}**  ·  regime {mv['label']}  ·  M {fmt(mv['M'], 1)}  ·  "
          f"global {fmt(mv['global_score'], 0)}  ·  FII/DII flows {fmt(mv['flows_score'], 0)}  ·  breadth {fmt(mv['breadth_score'], 0)}",
          f"US last session {fmt(mv['us_day_pct'])}%  ·  Asia today {fmt(mv['asia_day_pct'])}%  ·  GIFT Nifty {fmt(mv['gift_pct'])}%",
-         "", f"Rules: T1 only if calibrated P(T1 before SL) ≥ {cal['min_p_t1']:.0%}. At T1 sell half; then the stop on the rest "
+         "", f"{rules_text(cal, lc)} At T1 sell half; then the stop on the rest "
          f"moves **{ {'breakeven': 'to entry (breakeven)', 't1': 'to T1', 'trail': 'trailing 2 ATR below the high'}[cal['after_t1_mode']] }**. "
          "Exit the rest at T2, at that stop, or after 20 sessions.", ""]
     if mv["indices"] is not None:
@@ -173,15 +182,16 @@ def write_md(path, day, out, mv, cal):
         L += [f"| {r['name']} | {r['region']} | {fmt(r['price'])} | {fmt(r['change_pct'])} | {fmt(r['week_change_pct'])} |"
               for _, r in g.iterrows()]
         L.append("")
-    L += ["| # | stock | list | verdict | order | entry | SL | T1 | T2 | P(T1) | days→T1 | qty (T1/rest) | why |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    L += ["| # | stock | list | verdict | order | entry | SL | T1 | T2 | P(T1) | needs | days→T1 | qty (T1/rest) | why |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for k, r in enumerate(out.itertuples(), 1):
         if pd.isna(r.entry):
-            L.append(f"| {k} | {r.symbol} | {r.list} | {r.macro_action} | – | – | – | – | – | – | – | – | {r.notes} |")
+            L.append(f"| {k} | {r.symbol} | {r.list} | {r.macro_action} | – | – | – | – | – | – | – | – | – | {r.notes} |")
             continue
         why = "; ".join(x for x in [r.setup, r.macro_note, r.notes] if isinstance(x, str) and x)
         L.append(f"| {k} | {r.symbol} | {r.list} | **{r.macro_action}** | {r.order} | {fmt(r.entry)} | {fmt(r.sl)} | "
-                 f"{fmt(r.t1)} | {fmt(r.t2)} | {r.p_t1:.0%} | {fmt(r.exp_days_t1, 0)} | "
+                 f"{fmt(r.t1)} | {fmt(r.t2)} | {r.p_t1:.0%} | "
+                 f"{(f'{r.be_p_t1:.0%}' if pd.notna(getattr(r, 'be_p_t1', np.nan)) else '–')} | {fmt(r.exp_days_t1, 0)} | "
                  f"{int(r.final_qty)} ({int(r.final_qty_t1)}/{int(r.final_qty - r.final_qty_t1)}) | {why} |")
     L += ["", "TAKE = full size · TAKE_REDUCED = size cut by the market light / beta / world-index link · "
           "WAIT = skip today, re-check tomorrow · WATCH = plan is weak · SKIP = no plan passes the rules.",
@@ -266,7 +276,7 @@ def main():
     out = out.assign(_o=out["macro_action"].map(order), _l=(out["list"] != "top15").astype(int))
     out = out.sort_values(["_o", "_l", "score_R"], ascending=[True, True, False]).drop(columns=["_o", "_l"])
     first = ["symbol", "list", "slot", "sector", "macro_action", "action", "order", "when", "setup", "close", "entry",
-             "max_buy", "sl", "t1", "t2", "p_t1", "p_sl", "p_t2", "exp_days_t1", "p75_days_t1", "exp_days", "after_t1",
+             "max_buy", "sl", "t1", "t2", "p_t1", "be_p_t1", "edge_p_t1", "p_sl", "p_t2", "exp_days_t1", "p75_days_t1", "exp_days", "after_t1",
              "qty", "final_qty", "final_qty_t1", "size_mult", "risk_pct", "t1_pct", "t2_pct", "rr_t1", "rr_t2", "ev_R",
              "score_R", "light", "macro_note", "notes"]
     out = out[[c for c in first if c in out] + [c for c in out if c not in first]]
@@ -274,7 +284,7 @@ def main():
         out["final_qty_t1"] = 0
     dest = TE.ROOT / day
     out.to_csv(dest / "trade_plan.csv", index=False)
-    write_md(dest / "trade_plan.md", day, out, mv, cal)
+    write_md(dest / "trade_plan.md", day, out, mv, cal, cfg["levels"])
     log.info("wrote %s and trade_plan.md (%d stocks)", dest / "trade_plan.csv", len(out))
     if not a.no_journal:
         log.info("journal: %d rows in %s", append_journal(out, cfg["P"]["journal"], day), cfg["P"]["journal"])
@@ -283,7 +293,9 @@ def main():
             "size_mult"]
     pd.set_option("display.width", 200)
     print(f"\nMarket light {mv['light']} | regime {mv['label']} | M {mv['M']} | GIFT {mv['gift_pct']}% | "
-          f"after-T1: {cal['after_t1_mode']} | min P(T1) {cal['min_p_t1']:.0%}")
+          f"after-T1: {cal['after_t1_mode']} | " + (f"edge >= {cfg['levels'].get('min_edge_p_t1', 0):.0%} over break-even"
+                                                    if cfg["levels"].get("selection") == "edge" else
+                                                    f"min P(T1) {cal['min_p_t1']:.0%}"))
     print(out[[c for c in show if c in out]].to_string(index=False))
 
 

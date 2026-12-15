@@ -27,8 +27,18 @@ browser:
 timing:
   attempts: 3                 # tries per page (new user agent + domain each time)
   content_wait_s: 45          # wait for a Download button / table to appear
-  tab_wait_s: [3, 5]          # pause after each tab click (random in this range)
-  page_pause_s: [3, 6]        # pause between pages
+  # Pacing: every wait is drawn at random from its [min, max] range, so no two runs have the same rhythm.
+  # About 15-25 min for all 17 pages (was ~8); pages whose files are already there cost nothing.
+  start_delay_s: [0, 240]     # once, before the first request of the run (not at the same second every day)
+  warmup_s: [4, 10]           # after the home page (cookies) before the first data page
+  settle_s: [2, 6]            # after a page loads, before reading it
+  tab_wait_s: [4, 9]          # after each tab click
+  api_gap_s: [3, 8]           # between two data feeds fetched from the same page
+  page_pause_s: [20, 50]      # between pages
+  long_break_chance: 0.2      # after a page, sometimes a longer break instead of the normal pause
+  long_break_s: [60, 150]
+  give_up_after_failed_pages: 2   # NSE blocks cloud IPs outright: after this many pages in a row fail (and none
+                                  # worked yet), skip the rest. 0 = always try every page
 
 tabs:
   max_label_len: 40

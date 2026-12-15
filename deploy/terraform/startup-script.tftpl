@@ -146,6 +146,7 @@ fetch_secret() {
   local tmp
   tmp=$(mktemp)
   if gcloud secrets versions access latest --secret="$1" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    sed -i 's/\r$//' "$tmp" # a .env saved on Windows has CRLF endings; sh `.` breaks on them
     install -m "$3" -o "$4" -g "$4" "$tmp" "$2"
   else
     note "secret $1 has no value yet: add it (see README), then rerun this script"
@@ -155,7 +156,15 @@ fetch_secret() {
 }
 VM=$STACK/vm
 fetch_secret tradelog-env $VM/tradelog.env.base 600 root || true
-fetch_secret openalgo-env $VM/openalgo.env 600 1000 || true
+# OpenAlgo writes values it generates (FERNET_SALT) into its .env and encrypts its database with them. Rewriting the
+# file from the secret would put the sample placeholder back and lock OpenAlgo out of its own data: keep them.
+[ -s $VM/openalgo.env ] && cp -p $VM/openalgo.env $VM/openalgo.env.prev
+if fetch_secret openalgo-env $VM/openalgo.env 600 1000; then
+  python3 $VM/scripts/openalgo-env-merge.py $VM/openalgo.env $VM/openalgo.env.prev $DATA/openalgo/generated.env \
+    | while read -r line; do note "OpenAlgo $line"; done
+  chown 1000:1000 $VM/openalgo.env
+fi
+rm -f $VM/openalgo.env.prev
 fetch_secret watchlist-env $VM/watchlist.env 600 root || true
 for f in openalgo.env watchlist.env; do [ -e $VM/$f ] || install -m 600 /dev/null $VM/$f; done
 
