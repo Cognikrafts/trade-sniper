@@ -259,9 +259,16 @@ def plan_line(p: PaperPlan) -> str:
     cap = f" (max {_lv(p.max_buy)})" if p.max_buy else ""
     pt = f" · P(T1) {p.p_t1:.0%}" if p.p_t1 is not None else ""
     dd = f" ~{p.exp_days_t1:.0f}d" if p.exp_days_t1 is not None else ""
+    # a LIMIT / BUY-STOP plan starts only if the price first moves to the entry: say so, next to the last close,
+    # so a T1 near today's price is not read as "already reached"
+    cond = ""
+    if p.close and p.order_type == "LIMIT":
+        cond = f"\n   only if it dips to {_lv(p.entry)} (last close {_lv(p.close)})"
+    elif p.close and p.order_type == "BUY-STOP":
+        cond = f"\n   only if it rises to {_lv(p.entry)} (last close {_lv(p.close)})"
     return (f"<b>{escape(p.symbol)}</b>{name} [{escape(p.list)}]\n"
             f"   {p.order_type} {_lv(p.entry)}{cap} · SL {_lv(p.sl)} · T1 {_lv(p.t1)} · T2 {_lv(p.t2)} · "
-            f"qty {p.qty} ({p.qty_t1} at T1){pt}{dd}")
+            f"qty {p.qty} ({p.qty_t1} at T1){pt}{dd}{cond}")
 
 
 def calls_message(db: Session, today: date | None = None) -> str:

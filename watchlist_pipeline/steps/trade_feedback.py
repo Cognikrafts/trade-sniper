@@ -13,7 +13,8 @@ What is learned (shrunk toward the priors in trade_plan.yaml, so a few trades ca
   1. vol_mult          realised forward moves vs simulated sigma
   2. drift coefficients ridge regression of 20-day forward returns on the features (de-meaned per date)
   3. Platt calibration of P(T1 before SL) and P(SL first)
-  4. min_p_t1          the smallest threshold whose plans REALLY reached T1 >= target_t1_rate (70%) of the time
+  4. min_p_t1          selection p_t1 only: the threshold whose plans REALLY reached T1 >= target_t1_rate (70%);
+                       selection edge: not tuned; the report shows predicted edge vs real T1 and R instead
   5. after_t1_mode     breakeven / t1 / trail: every plan is replayed with all three; the best average R wins
 Every replay also records days_to_t1 and MFE / MAE (best / worst excursion in R) for the ML dataset.
 """
@@ -37,7 +38,7 @@ OUTCOME_COLS = ["filled", "fill_day", "hit_t1", "hit_sl", "hit_t2", "exit_reason
     + [f"R_net_{m}" for m in TE.MODES] + [f"exit_{m}" for m in TE.MODES]
 PLAN_COLS = ["run_date", "source", "coef_version", "symbol", "action", "order", "setup", "after_t1", "min_p_t1",
              "close", "atr", "entry", "sl", "t1", "t2", "qty", "qty_t1", "p_fill", "p_t1", "p_t1_raw", "p_sl",
-             "p_sl_raw", "p_t2", "ev_R", "cost_R", "score_R", "exp_days", "exp_days_t1", "p75_days_t1",
+             "p_sl_raw", "p_t2", "be_p_t1", "edge_p_t1", "ev_R", "cost_R", "score_R", "exp_days", "exp_days_t1", "p75_days_t1",
              "sigma_used", "vol_mult", "conviction"] + [f"x_{k}" for k in TE.FEATURES]
 
 
@@ -370,7 +371,9 @@ def calibrate(cfg, day=None):
     act = t1[t1["action"].astype(str).str.startswith("BUY")] if "action" in t1 else t1
     th_rate = float(np.average(act["hit_t1"], weights=act["w"])) if len(act) else None
     th_n = len(act)
-    min_p_t1 = tune_min_p_t1(old["min_p_t1"], th_rate, th_n, fb)
+    edge_mode = cfg["levels"].get("selection", "p_t1") == "edge"
+    # edge mode: P(T1) is no longer a filter (targets are >= 1R), so there is no hit rate to steer toward
+    min_p_t1 = old["min_p_t1"] if edge_mode else tune_min_p_t1(old["min_p_t1"], th_rate, th_n, fb)
 
     # 5. after-T1 stop rule
     cols = [f"R_net_{k}" for k in TE.MODES]
@@ -429,10 +432,24 @@ def calibrate(cfg, day=None):
             for band, g in reg_rows.groupby(pd.cut(reg_rows["M"].astype(float), [0, 40, 50, 60, 100]), observed=True):
                 rep.append(f"| M {band} | {len(g)} | {pc_g[g.index].mean():.1%} | {g['hit_t1'].mean():.1%} | "
                            f"{g['R_net'].astype(float).mean():+.3f} | – |")
-    rep += ["", f"## min_p_t1 (target: real T1 hits >= {fb['target_t1_rate']:.0%})", "",
-            f"previous {old['min_p_t1']} -> new **{calib['min_p_t1']}**"
-            + (f" (actionable plans hit T1 {th_rate:.1%} of the time, n={th_n})" if th_rate is not None else
-               " (not enough samples yet)")]
+    if edge_mode:
+        rep += ["", "## Edge over break-even (selection: edge)", "",
+                "A plan's edge = calibrated P(T1) - the P(T1) it needs to break even at its T1/SL distances. "
+                "If the edge is real, realised T1 beats `needs` and avg R net is above 0.", ""]
+        e = t1[t1["edge_p_t1"].notna()] if "edge_p_t1" in t1 else t1.iloc[:0]
+        if len(e):
+            rep += ["| predicted edge | plans | needs | predicted P(T1) | realised T1 | avg R net |", "|---|---|---|---|---|---|"]
+            pc_e = pd.Series(TE.platt(e["p_t1_raw"].values, platt_t1), index=e.index)
+            for k, g in e.groupby(pd.cut(e["edge_p_t1"].astype(float), [-1, 0, .03, .06, .10, 1]), observed=True):
+                rep.append(f"| {k} | {len(g)} | {g['be_p_t1'].astype(float).mean():.1%} | {pc_e[g.index].mean():.1%} | "
+                           f"{g['hit_t1'].mean():.1%} | {g['R_net'].astype(float).mean():+.3f} |")
+        else:
+            rep.append("No plans with an edge column yet (they appear after the next backtest).")
+    else:
+        rep += ["", f"## min_p_t1 (target: real T1 hits >= {fb['target_t1_rate']:.0%})", "",
+                f"previous {old['min_p_t1']} -> new **{calib['min_p_t1']}**"
+                + (f" (actionable plans hit T1 {th_rate:.1%} of the time, n={th_n})" if th_rate is not None else
+                   " (not enough samples yet)")]
     rep += ["", "## After-T1 stop rule (same plans replayed with each rule; avg R net per filled trade)", "",
             "| rule | avg R net | exits |", "|---|---|---|"]
     for k in TE.MODES:
