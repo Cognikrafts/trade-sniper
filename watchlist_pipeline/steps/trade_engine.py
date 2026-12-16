@@ -475,6 +475,14 @@ def plan_stock(row, df, news, cfg, rng, explain=False, n_paths=None):
     if pd.notna(liq) and liq < d["min_liquidity_cr"]:
         out["action"] = "AVOID"
         out["notes"].append(f"illiquid ({liq:.1f} cr/day)")
+    elif d.get("rule", "score") == "edge":
+        # buy on the edge over break-even alone: in the backtest neither score_R nor conviction ranked trades
+        # (buys by score_R >= 0.05 averaged -0.11R); edge >= 0.05 averaged +0.03R. The rest stay WATCH.
+        if best["edge_p_t1"] >= d["min_edge_buy"]:
+            out["action"] = {"market": "BUY_NOW", "limit": "BUY_LIMIT", "stop": "BUY_ABOVE"}[best["kind"]]
+        else:
+            out["action"] = "WATCH"
+            out["notes"].append(f"edge {best['edge_p_t1']:.1%} < {d['min_edge_buy']:.0%} over break-even")
     elif conv < d["min_conviction"]:
         out["action"] = "AVOID"
         out["notes"].append("low conviction")

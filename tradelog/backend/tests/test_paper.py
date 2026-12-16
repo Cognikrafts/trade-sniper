@@ -118,14 +118,18 @@ def test_watchlist_loads_without_approval_and_calls_message(env):
     from app import paper
     db = env
     res = paper.load_watchlist(db, MON)
-    assert res["loaded"] == 2 and res["run_date"] == RUN          # WATCH row not taken
+    assert res["loaded"] == 3 and res["run_date"] == RUN          # WATCH row taken as a tracked plan
     assert paper.load_watchlist(db, MON)["loaded"] == 0            # idempotent
+    c = db.get(PaperPlan, f"WL:{RUN}:CCC:top15")
+    assert c.strategy == "WL-watch-top15-breakeven" and c.qty == 1 and paper.is_watch(c)   # 3 x 0.5 -> 1
     a = db.get(PaperPlan, f"WL:{RUN}:AAA:top15")
     assert a.status == "PENDING" and a.strategy == "WL-top15-breakeven" and a.entry_window == 5
     b = db.get(PaperPlan, f"WL:{RUN}:BBB:fresh")
     assert b.entry_window == 1 and b.after_t1 == "trail"
     msg = paper.calls_message(db, MON)
-    assert "Alpha Industries Ltd" in msg and "Beta Motors Ltd" in msg and "CCC" not in msg
+    assert "Alpha Industries Ltd" in msg and "Beta Motors Ltd" in msg
+    watch_part = msg.split("WATCH, tracked only")[1]
+    assert "CCC" in watch_part and "CCC" not in msg.split("WATCH, tracked only")[0]
 
 
 def test_limit_t1_then_breakeven_stop_with_shadows(env):
@@ -308,6 +312,46 @@ def test_gate_off_and_slippage_logged(env, monkeypatch):
     assert "-0.20R vs plan entry" in fill.message            # bought 1 below the 100 entry, 1R = 5
 
 
+def _watch(db, sym, qty=10):
+    p = _pending(db, sym, qty=qty)
+    p.strategy = "WL-watch-top15-t1"
+    db.commit()
+    return p
+
+
+def test_watch_plans_skip_the_gate_and_do_not_count(env, monkeypatch):
+    db, oa = env, FakeOA()
+    monkeypatch.setattr(settings, "paper_max_entries_day", 1)
+    real1, w, real2 = _pending(db, "AAA", score=0.3), _watch(db, "WWW"), _pending(db, "BBB", score=0.1)
+    tick(db, oa, MON, 9, 30, AAA=99, WWW=99, BBB=99)
+    assert real1.status == "OPEN" and w.status == "OPEN"              # WATCH enters beside the one real entry
+    assert real2.status == "PENDING" and "1 entries today" in real2.status_reason
+    assert not _events(db, w.plan_id, "BLOCKED")
+
+
+def test_watch_losses_do_not_pause_real_plans(env):
+    db, oa = env, FakeOA()
+    for i, s in enumerate(("L1", "L2", "L3")):
+        _closed(db, s, at(MON, 10 + i, 0))
+        db.get(PaperPlan, f"WL:c:{s}").strategy = "WL-watch-top15-t1"
+    db.commit()
+    p = _pending(db, "AAA")
+    tick(db, oa, date(2026, 12, 15), 9, 30, AAA=99)
+    assert p.status == "OPEN"
+
+
+def test_watch_and_real_plan_for_the_same_symbol(env):
+    from app import paper
+    db = env
+    paper.load_watchlist(db, MON)                                  # CCC tracked as WATCH
+    db.add(PaperPlan(plan_id="WL:x:CCC:fresh", kind="WL", source="pipeline", list="fresh", strategy="WL-fresh-t1",
+                     run_date=date(2026, 12, 10), created_at=at(MON, 8, 0), symbol="CCC", order_type="LIMIT",
+                     entry=48, sl=45, t1=50, t2=55, qty=3, qty_t1=2, status="PENDING", current_sl=45, entry_window=5))
+    db.commit()
+    live = db.query(PaperPlan).filter(PaperPlan.symbol == "CCC", PaperPlan.status == "PENDING").all()
+    assert sorted(paper.is_watch(p) for p in live) == [False, True]
+
+
 def _ext_csv(rows):
     head = "symbol,close,entry,max_buy,sl,t1,t2\n"
     return (head + "\n".join(rows) + "\n").encode()
@@ -423,7 +467,8 @@ def test_ledger_reconcile_sync_and_outcomes(env):
     assert summ["overall"]["filled"] == 1 and summ["counts"]["T1_DONE"] == 1
     assert {r["name"] for r in summ["by_strategy"]} == {"WL-top15-breakeven"}
     active = api.plans(status="active", kind=None, db=db)
-    assert [p["symbol"] for p in active] == ["BBB"] and active[0]["shadow_R"]["trail"] is None
+    assert [p["symbol"] for p in active] == ["BBB", "CCC"]          # CCC: the tracked WATCH plan, still pending
+    assert active[0]["shadow_R"]["trail"] is None and active[1]["strategy"] == "WL-watch-top15-breakeven"
     assert any(e["kind"] == "T1" for e in api.events(f"WL:{RUN}:BBB:fresh", db))
 
 
