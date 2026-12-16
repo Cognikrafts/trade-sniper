@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     slippage_bps: float = 5.0            # added against you on every paper fill (ledger P&L)
     round_trip_cost_pct: float = 0.30    # charges, same as the pipeline's costs.round_trip_pct
     paper_take_actions: str = "TAKE,TAKE_REDUCED"
+    # Plans the pipeline marks WATCH are paper-traded as their own group (WL-watch-*), outside the entry gate, to
+    # measure them. Empty = off. Size = plan qty x this (min 1 share; R results don't depend on size).
+    paper_watch_actions: str = "WATCH"
+    paper_watch_size_mult: float = 0.5
     paper_entry_window: int = 5          # sessions an entry order stays valid (pipeline entry_window_days)
     paper_max_hold: int = 20             # sessions before a time exit (pipeline horizon_days)
     paper_trail_atr: float = 2.0         # pipeline after_t1.trail_atr

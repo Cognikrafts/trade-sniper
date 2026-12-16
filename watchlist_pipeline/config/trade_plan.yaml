@@ -115,8 +115,16 @@ costs:
   reach_penalty_R: 2.0
 
 decision:
-  min_conviction: -0.05
-  min_score_R: 0.05
+  # rule: edge -> BUY when the best plan's calibrated P(T1) is at least min_edge_buy above its break-even; every
+  #   other plan with levels is WATCH (tradelog paper-tracks WATCH as its own group). Illiquid stocks stay AVOID.
+  # rule: score -> the old rule: AVOID below min_conviction or score_R <= 0, WATCH below min_score_R, else BUY.
+  # Backtest Dec 2024-Nov 2026 (10,350 filled plans): score rule buys -0.11R/trade (t -2.4, 2.2/day); score_R and
+  # conviction did not rank trades (low conviction did +0.07R vs -0.05R). Edge >= 0.05: +0.03R (t +0.7, 2.0/day,
+  # last 3 half-years positive); edge >= 0.08: +0.11R but 0.4/day. Weak evidence: the paper run is the real test.
+  rule: edge
+  min_edge_buy: 0.05
+  min_conviction: -0.05                  # score rule only
+  min_score_R: 0.05                      # score rule only
   min_liquidity_cr: 5
 
 sizing:

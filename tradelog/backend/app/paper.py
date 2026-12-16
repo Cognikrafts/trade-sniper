@@ -27,6 +27,11 @@ the pipeline's Bearish half size took total R from +44 to +89 (settings picked o
 The other limits cap concentration and loss; they are not expected to raise the average trade.
 Every entry fill logs its slippage vs the plan entry in R (how much a chase costs).
 
+Tracked WATCH plans (paper_watch_actions, default WATCH): plans the pipeline did not rate a buy are paper-traded
+too, as strategy WL-watch-<list>-<after_t1>, at paper_watch_size_mult of the plan qty. They are measured exactly
+like real plans but never pass through, use up or count toward the entry gate (open positions, entries per day,
+open risk, loss streak, weekly drawdown). Real plans enter first each minute.
+
 All orders are MARKET CNC orders sent when a level is crossed (the executor keeps the limit and
 stop logic itself, so nothing is left resting in OpenAlgo). Every order checks Analyzer mode.
 The two after-T1 rules not used by a plan run as shadows on the same prices (no orders).
@@ -56,7 +61,20 @@ HELD = ("OPEN", "T1_DONE")
 MARKET_OPEN, MARKET_CLOSE, TIME_EXIT_AT = time(9, 15), time(15, 30), time(15, 20)
 CONTEXT_KEYS = ["sector", "model_rank", "slot", "S_final", "conviction", "setup", "rr_t1", "rr_t2", "ev_R",
                 "score_R", "p_sl", "p_t2", "global_score", "flows_score", "breadth_score", "gift_pct",
-                "us_day_pct", "asia_day_pct", "size_mult", "hm_beta_1y", "x_global_link", "macro_note"]
+                "us_day_pct", "asia_day_pct", "size_mult", "hm_beta_1y", "x_global_link", "macro_note",
+                "edge_p_t1", "be_p_t1", "price_regime"]
+WATCH_PREFIX = "WL-watch-"        # strategy name of tracked WATCH plans (outside the entry gate)
+
+
+def is_watch(p) -> bool:
+    """A tracked WATCH plan: paper-traded to measure it, never counted by or limited by the entry gate."""
+    return (p.strategy or "").startswith(WATCH_PREFIX)
+
+
+def _edge(p) -> float:
+    c = p.context or {}
+    e = _num(c.get("edge_p_t1"))
+    return e if e is not None else (_num(c.get("score_R")) or 0) - 1
 
 
 # ------------------------------------------------------------------ helpers
@@ -80,8 +98,10 @@ def event(db: Session, plan_id: str, kind: str, message: str | None = None, **kw
     db.add(PaperEvent(plan_id=plan_id, time=clock(), kind=kind, message=message, **kw))
 
 
-def strategy_name(kind: str, lst: str, source: str, after_t1: str) -> str:
-    return f"WL-{lst}-{after_t1}" if kind == "WL" else f"EXT-{source}"[:64]
+def strategy_name(kind: str, lst: str, source: str, after_t1: str, watch: bool = False) -> str:
+    if kind != "WL":
+        return f"EXT-{source}"[:64]
+    return f"{WATCH_PREFIX}{lst}-{after_t1}" if watch else f"WL-{lst}-{after_t1}"
 
 
 @lru_cache(maxsize=4)
@@ -226,43 +246,50 @@ def load_watchlist(db: Session, today: date | None = None) -> dict:
         return {"run_date": None, "loaded": 0, "skipped": []}
     run_date, path = f
     take = {a.strip() for a in settings.paper_take_actions.split(",") if a.strip()}
+    watch = {a.strip() for a in settings.paper_watch_actions.split(",") if a.strip()} - take
     names = company_names()
     loaded, skipped = 0, []
     with open(path, encoding="utf-8-sig", newline="") as fh:
         rows = list(csv.DictReader(fh))
-    open_syms = {p.symbol for p in db.query(PaperPlan).filter(PaperPlan.kind == "WL",
-                                                              PaperPlan.status.in_(LIVE)).all()}
+    live = db.query(PaperPlan).filter(PaperPlan.kind == "WL", PaperPlan.status.in_(LIVE)).all()
+    open_syms = {(p.symbol, is_watch(p)) for p in live}   # one live plan per symbol in each group
     for r in rows:
         sym, lst = (r.get("symbol") or "").strip().upper(), (r.get("list") or "").strip() or "top15"
-        if (r.get("macro_action") or "").strip() not in take:
+        act = (r.get("macro_action") or "").strip()
+        if act not in take and act not in watch:
             continue
+        tracked = act in watch
         pid = f"WL:{run_date}:{sym}:{lst}"
         if db.get(PaperPlan, pid):
             continue
         entry, sl, t1, t2 = (_num(r.get(k)) for k in ("entry", "sl", "t1", "t2"))
         qty = int(_num(r.get("final_qty")) or 0)
+        if tracked and qty >= 1:
+            qty = max(1, int(qty * settings.paper_watch_size_mult))
         if not (sym and entry and sl and t1 and t2 and qty >= 1 and sl < entry < t1 < t2):
             skipped.append(f"{sym}: incomplete levels or qty")
             continue
-        if sym in open_syms:
-            skipped.append(f"{sym}: already has an open paper plan")
+        if (sym, tracked) in open_syms:
+            skipped.append(f"{sym}: already has an open {'WATCH ' if tracked else ''}paper plan")
             continue
         order = (r.get("order") or "LIMIT").strip().upper()
         after = (r.get("after_t1") or "breakeven").strip()
         db.add(PaperPlan(
-            plan_id=pid, kind="WL", source="pipeline", list=lst, strategy=strategy_name("WL", lst, "", after),
+            plan_id=pid, kind="WL", source="pipeline", list=lst, strategy=strategy_name("WL", lst, "", after, tracked),
             run_date=run_date, created_at=now_ist(), symbol=sym, name=r.get("name") or names.get(sym),
             exchange=settings.openalgo_exchange, order_type=order, close=_num(r.get("close")), entry=entry,
             max_buy=_num(r.get("max_buy")), sl=sl, t1=t1, t2=t2, atr=_num(r.get("atr")), qty=qty,
-            qty_t1=max(1, min(qty, int(_num(r.get("final_qty_t1")) or math.ceil(qty / 2)))),
+            qty_t1=max(1, min(qty, math.ceil(qty / 2) if tracked else
+                              int(_num(r.get("final_qty_t1")) or math.ceil(qty / 2)))),
             after_t1=after if after in MODES else "breakeven", p_t1=_num(r.get("p_t1")),
             exp_days_t1=_num(r.get("exp_days_t1")), regime=r.get("regime") or None, M=_num(r.get("M")),
             light=r.get("light") or None, macro_action=r.get("macro_action"),
             entry_window=1 if order == "MARKET" else settings.paper_entry_window,
             context={k: r.get(k) for k in CONTEXT_KEYS if r.get(k) not in (None, "")},
             status="PENDING", current_sl=sl, updated_at=now_ist()))
-        event(db, pid, "LOADED", f"{order} entry {entry} sl {sl} t1 {t1} t2 {t2} qty {qty}")
-        open_syms.add(sym)
+        event(db, pid, "LOADED", f"{'WATCH (tracked) ' if tracked else ''}{order} entry {entry} sl {sl} t1 {t1} "
+                                 f"t2 {t2} qty {qty}")
+        open_syms.add((sym, tracked))
         loaded += 1
     db.commit()
     return {"run_date": run_date.isoformat(), "loaded": loaded, "skipped": skipped}
@@ -295,7 +322,8 @@ def calls_message(db: Session, today: date | None = None) -> str:
     today = today or now_ist().date()
     pend = db.query(PaperPlan).filter(PaperPlan.status == "PENDING").order_by(PaperPlan.kind.desc(),
                                                                                PaperPlan.symbol).all()
-    new_wl = [p for p in pend if p.kind == "WL" and p.sessions_waiting == 0]   # first session today
+    new_wl = [p for p in pend if p.kind == "WL" and p.sessions_waiting == 0 and not is_watch(p)]
+    new_watch = [p for p in pend if p.kind == "WL" and p.sessions_waiting == 0 and is_watch(p)]
     ext = [p for p in pend if p.kind == "EXT"]
     old_wl = [p for p in pend if p.kind == "WL" and p.sessions_waiting > 0]
     held = db.query(PaperPlan).filter(PaperPlan.status.in_(HELD)).order_by(PaperPlan.symbol).all()
@@ -307,9 +335,14 @@ def calls_message(db: Session, today: date | None = None) -> str:
     lines = [head, ""]
     lines.append(f"<b>Watchlist ({len(new_wl)} new)</b>" if new_wl else "Watchlist: no new calls today.")
     lines += [plan_line(p) for p in new_wl]
+    if new_watch:
+        lines += ["", f"<b>WATCH, tracked only ({len(new_watch)})</b> · paper-traded to measure them, outside the limits"]
+        lines += [f"• {escape(p.symbol)} {p.order_type} {_lv(p.entry)} · SL {_lv(p.sl)} · T1 {_lv(p.t1)} · qty {p.qty}"
+                  for p in new_watch]
     if old_wl:
         lines += ["", f"<b>Still waiting for entry ({len(old_wl)})</b>"]
-        lines += [f"• {escape(p.symbol)} {p.order_type} {_lv(p.entry)} · day {p.sessions_waiting + 1}/{p.entry_window}"
+        lines += [f"• {escape(p.symbol)}{' (WATCH)' if is_watch(p) else ''} {p.order_type} {_lv(p.entry)} · "
+                  f"day {p.sessions_waiting + 1}/{p.entry_window}"
                   for p in old_wl]
     if ext:
         lines += ["", f"<b>External, approved ({len(ext)})</b>"] + [plan_line(p) + f" · {escape(p.source)}" for p in ext]
@@ -336,9 +369,10 @@ class Executor:
         if self._acct is None:
             today = self.now.date()
             monday = date.fromordinal(today.toordinal() - today.weekday())
-            held = self.db.query(PaperPlan).filter(PaperPlan.status.in_(HELD)).all()
-            closed = (self.db.query(PaperPlan).filter(PaperPlan.status == "CLOSED", PaperPlan.exit_time.isnot(None))
-                      .order_by(PaperPlan.exit_time).all())
+            real = PaperPlan.strategy.notlike(WATCH_PREFIX + "%")          # tracked WATCH plans don't count
+            held = self.db.query(PaperPlan).filter(PaperPlan.status.in_(HELD), real).all()
+            closed = (self.db.query(PaperPlan).filter(PaperPlan.status == "CLOSED", PaperPlan.exit_time.isnot(None),
+                                                      real).order_by(PaperPlan.exit_time).all())
             streak, pause_until = 0, None
             for c in closed:                       # same walk as the backtest: reset after each pause
                 r = plan_result(c)["R_net"]
@@ -354,13 +388,14 @@ class Executor:
             self._acct = {
                 "open": len(held),
                 "risk": sum(h.open_qty * max((h.entry_price or h.entry) - (h.current_sl or h.sl), 0) for h in held),
-                "entries": self.db.query(PaperPlan).filter(PaperPlan.entry_time >= datetime.combine(today, time(0))).count(),
+                "entries": self.db.query(PaperPlan).filter(PaperPlan.entry_time >= datetime.combine(today, time(0)),
+                                                           real).count(),
                 "pause_until": pause_until, "week_pnl": week, "monday": monday}
         return self._acct
 
     def _gate(self, p: PaperPlan) -> str | None:
         """Why this entry may not fire now, or None."""
-        if not settings.paper_gate:
+        if not settings.paper_gate or is_watch(p):
             return None
         a, cap, today = self._account(), settings.paper_capital, self.now.date()
         if settings.paper_weekly_dd_pct and a["week_pnl"] <= -settings.paper_weekly_dd_pct / 100 * cap:
@@ -429,9 +464,10 @@ class Executor:
         price = self._order(p, "BUY", p.qty, ltp, f"entry ({p.order_type}), {slip:+.2f}R vs plan entry")
         if price is None:
             return
-        a = self._account()
-        a["open"], a["entries"] = a["open"] + 1, a["entries"] + 1
-        a["risk"] += p.qty * max(price - p.sl, 0)
+        if not is_watch(p):
+            a = self._account()
+            a["open"], a["entries"] = a["open"] + 1, a["entries"] + 1
+            a["risk"] += p.qty * max(price - p.sl, 0)
         p.status, p.status_reason, p.entry_price, p.entry_time = "OPEN", None, price, self.now
         p.filled_qty = p.open_qty = p.qty
         p.current_sl, p.high_since_entry, p.low_since_entry, p.first_hit = p.sl, price, price, "none"
@@ -510,9 +546,9 @@ class Executor:
             return {"plans": 0}
         ltps = self.oa.quotes(sorted({p.symbol for p in plans}))
         done = 0
-        # held positions first (exits free risk), then pending entries best score_R first (the daily cap and the
-        # open-risk limit then keep the best plans)
-        plans.sort(key=lambda p: (p.status == "PENDING", -(_num((p.context or {}).get("score_R")) or 0)))
+        # held positions first (exits free risk), then pending entries: real plans before tracked WATCH, best edge
+        # over break-even first (the daily cap and the open-risk limit then keep the best plans)
+        plans.sort(key=lambda p: (p.status == "PENDING", is_watch(p), -_edge(p)))
         for p in plans:
             ltp = ltps.get(p.symbol)
             if ltp is None:
