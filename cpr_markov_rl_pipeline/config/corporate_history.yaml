@@ -1,0 +1,65 @@
+# corporate_history.yaml - config for steps/nse_corporate_history.py
+# NSE corporate filings, years back, from the data feeds behind the corporate-filings pages (the same feeds the
+# pages call when you pick a date range). One request per calendar year per feed (these feeds have no row cap:
+# a full year of results, ~10,000-14,000 rows, comes back in one reply), plus the paged Integrated Filing feed.
+
+root: "data/market_context/corporate"     # relative to the cpr_markov_rl_pipeline folder
+
+years: 10                  # calendar years back from end_date's year (2016..2026 for 10 from 2026)
+end_date: null             # null = today
+refresh_days: 45           # a window ending this close to today is re-fetched on every run (still changing)
+
+bases:
+  - "https://www.nseindia.in"
+  - "https://www.nseindia.com"
+
+# {f} / {t} = window start / end as dd-mm-yyyy; {page} / {size} for paged feeds.
+#   future_days: the newest window runs this many days past end_date (meetings / events already announced)
+#   paged: the reply is {data, totalCount}; pages of `size` rows are fetched until totalCount is reached
+feeds:
+  board_meetings:
+    page: "/companies-listing/corporate-filings-board-meetings"
+    api: "/api/corporate-board-meetings?index=equities&from_date={f}&to_date={t}"
+    future_days: 90
+  event_calendar:
+    page: "/companies-listing/corporate-filings-event-calendar"
+    api: "/api/event-calendar?index=equities&from_date={f}&to_date={t}"
+    future_days: 90
+  financial_results:        # up to early 2025; later results are in integrated_results
+    page: "/companies-listing/corporate-filings-financial-results"
+    api: "/api/corporates-financial-results?index=equities&from_date={f}&to_date={t}&period=Quarterly"
+  integrated_results:       # SEBI Integrated Filing (Financials), from 2025
+    page: "/companies-listing/corporate-integrated-filing"
+    api: "/api/integrated-filing-results?index=equities&from_date={f}&to_date={t}&period_ended=all&type=Integrated%20Filing-%20Financials&page={page}&size={size}"
+    paged: true
+    size: 1000
+    first_year: 2024        # nothing before (saves 8 empty requests)
+  corporate_actions:
+    page: "/companies-listing/corporate-filings-actions"
+    api: "/api/corporates-corporateActions?index=equities&from_date={f}&to_date={t}"
+    future_days: 90
+
+# results_dates.csv: the results meeting of a quarter = a board meeting whose purpose contains
+# results_meeting_purpose ("Results", "Financial Results/Dividend", ...), after the quarter end, no later than
+# max_results_days after it, and on or before the first results filing + match_days. Its date is the results date.
+results_meeting_purpose: "result"
+match_days: 3
+max_results_days: 150
+
+browser:
+  channel: "chrome"
+  executable_path: null
+  extra_args: []
+
+timing:
+  attempts: 3
+  warmup_s: [4, 10]
+  settle_s: [3, 6]
+  api_gap_s: [3, 7]         # between two requests
+  feed_pause_s: [10, 20]    # between two feeds
+
+user_agents:
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"

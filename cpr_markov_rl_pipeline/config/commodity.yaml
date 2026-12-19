@@ -1,0 +1,42 @@
+# commodity.yaml - config for steps/te_commodity_chart.py
+# Reads the price chart on Trading Economics commodity pages after the page loads: clicks a span button (10Y, 1Y)
+# and saves the chart's own data points (Highcharts series 1 = the actual price; series 2, which runs past today,
+# is the site's forecast line and is not saved).
+#   10Y chart = weekly points (about 520), 1Y chart = daily points (about 250). The site offers no daily 10-year chart.
+
+root: "data/market_context/commodity"     # relative to the cpr_markov_rl_pipeline folder
+base: "https://tradingeconomics.com/commodity/"
+
+commodities:                              # page slug -> file name / label
+  crude-oil: "WTI crude oil (USD/bbl)"
+  brent-crude-oil: "Brent crude oil (USD/bbl)"
+  natural-gas: "Natural gas (USD/MMBtu)"
+  gasoline: "Gasoline (USD/gal)"
+  ethanol: "Ethanol (USD/gal)"
+  gold: "Gold (USD/t.oz)"
+  copper: "Copper (USD/lb)"
+  silver: "Silver (USD/t.oz)"
+  steel: "Steel (CNY/t)"
+  coal: "Coal (USD/t)"
+
+spans:                                    # button label on the chart -> file suffix; the chart must show min_years..max_years
+  - {button: "10Y", suffix: "10y_weekly", min_years: 9.5, max_years: 10.5}
+  - {button: "1Y", suffix: "1y_daily", min_years: 0.9, max_years: 1.1}
+
+browser:
+  channel: "chrome"
+  executable_path: null
+  extra_args: []
+
+timing:
+  attempts: 3
+  warmup_s: [2, 4]
+  load_wait_s: 8             # after the page loads, before reading the chart
+  chart_wait_s: 30           # max wait for the chart to show the clicked span
+  span_gap_s: [3, 6]         # between two span clicks on one page
+  page_pause_s: [10, 25]     # between two commodity pages
+
+user_agents:
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"

@@ -1,0 +1,50 @@
+# vix_history.yaml - config for steps/nse_index_history.py: India VIX
+# (from index_history.yaml; NSE "Historical Data - India Vix" page, same 70-row cap and one-year limit)
+# Downloads NSE "Historical Index Data" (https://www.nseindia.com/reports-indices-historical-index-data) with the
+# page's Custom date range, for every index in the chosen dropdown groups, one year per request (the page allows
+# at most 366 days per request).
+
+# Where the files go, relative to the cpr_markov_rl_pipeline folder.
+root: "data/market_context/india_vix"
+
+page_path: "/reports-indices-historical-vix"
+api: "/api/historicalOR/vixhistory?from={from_dmy}&to={to_dmy}"
+
+# The VIX page has no index dropdown: the one series, under a fixed group name
+fixed_indices:
+  "India VIX": ["INDIA VIX"]
+
+# Date windows (Custom). Built backwards from end_date, one year each:
+#   1: end-1y+1d .. end,  2: end-2y+1d .. end-1y, ...  The oldest window starts exactly `years` before end_date
+#   (for end 18-Dec-2026: 19-Dec-2025..18-Dec-2026, ..., 18-Dec-2016..18-Dec-2017).
+years: 10
+end_date: null              # null = today; or "2026-12-18"
+
+# NSE returns at most row_cap rows per request (the oldest ones of the range, no paging). So every window is
+# fetched in chunks of chunk_days (90 days = about 62 sessions); a chunk that still returns row_cap rows is split
+# in half until it doesn't.
+chunk_days: 90
+row_cap: 70
+
+bases:                      # tried in turn on retries (domain + user agent rotate together)
+  - "https://www.nseindia.in"
+  - "https://www.nseindia.com"
+
+browser:
+  channel: "chrome"         # use the installed Google Chrome; falls back to bundled Chromium
+  executable_path: null
+  extra_args: []
+
+timing:
+  attempts: 3               # tries per request (relaunching the browser with the next user agent after a failure)
+  warmup_s: [4, 10]         # after the home page (cookies) before the data page
+  settle_s: [3, 6]          # after the data page loads, before the first request
+  api_gap_s: [1.5, 3.5]     # between two requests (~1,800 requests for 44 indices x 10 years)
+  index_pause_s: [5, 12]    # between two indices
+  reopen_every: 60          # re-open the data page (fresh cookies) after this many requests
+
+user_agents:
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"

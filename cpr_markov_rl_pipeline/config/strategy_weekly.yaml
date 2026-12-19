@@ -1,0 +1,16 @@
+# Weekly CPR overlay, merged over config/strategy.yaml:  python -m cprml.run phase1 --overlay config/strategy_weekly.yaml
+# Levels come from the previous week's High/Low/Close. Orders go in on the week's first session and live all week;
+# a filled trade is held at most 5 sessions (FR-EXT-04 default for weekly).
+# Stop distances are the daily settings scaled by sqrt(5) (about 2.24) for a 5-day horizon. They were fixed before
+# any weekly result was seen, not tuned.
+cpr:
+  timeframe: weekly
+  width_window: 156          # 3 years of weeks for the stock's own width percentile
+  width_min_periods: 52
+  virgin_lookback: 52
+levels:
+  entry_window_days: 5
+  max_hold_days: 5
+  sl_buffer_atr: 0.25
+  sl_atr_mult: 2.25
+  min_risk_atr: 0.55

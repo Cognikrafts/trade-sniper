@@ -10,6 +10,8 @@ service-account*.json
 
 # ---- data: lives on your PC and in the GCS bucket, not in git ----------------
 watchlist_pipeline/data/
+# cpr_markov_rl_pipeline: prices, scraped market data (own research only), model caches
+cpr_markov_rl_pipeline/data/
 tradelog/backend/uploads/
 tradelog/backend/test_uploads/
 *.db

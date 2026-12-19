@@ -1,0 +1,42 @@
+# rates.yaml - config for steps/us_treasury_yields.py (and, for the India 10Y, steps/te_commodity_chart.py)
+#
+# US Treasury daily par yield curve, official CSV, one file per year (no browser needed):
+#   https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve
+# Columns: 1 Mo ... 30 Yr (percent). The Treasury publishes each day's curve after New York's close; it is mapped
+# to the first NSE session after publish_local (New York time).
+
+root: "data/market_context/rates"          # relative to the cpr_markov_rl_pipeline folder
+years: 10
+url: "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{year}/all?type=daily_treasury_yield_curve&field_tdr_date_value={year}&page&_format=csv"
+publish_tz: "America/New_York"
+publish_local: "18:00"
+india_calendar: "data/market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv"
+india_open: "09:15"
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+gap_s: [2, 4]
+
+# ---- India 10Y G-sec (and US 10Y) weekly 10 years + daily 1 year, from Trading Economics charts:
+#   python steps/te_commodity_chart.py --config config/rates.yaml
+base: "https://tradingeconomics.com/"
+catalog: "te_yields.csv"
+log: "te_yields.log"
+pages:
+  india/government-bond-yield: "India 10Y G-sec yield (%)"
+  united-states/government-bond-yield: "US 10Y Treasury yield (%)"
+spans:
+  - {button: "10Y", suffix: "10y_weekly", min_years: 9.5, max_years: 10.5}
+  - {button: "1Y", suffix: "1y_daily", min_years: 0.9, max_years: 1.1}
+browser:
+  channel: "chrome"
+  executable_path: null
+  extra_args: []
+timing:
+  attempts: 3
+  warmup_s: [2, 4]
+  load_wait_s: 8
+  chart_wait_s: 30
+  span_gap_s: [3, 6]
+  page_pause_s: [10, 25]
+user_agents:
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"

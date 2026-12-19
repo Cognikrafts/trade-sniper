@@ -1,0 +1,17 @@
+# FII / DII daily cash-market flows (steps/moneycontrol_fii_dii.py)
+root: "data/market_context/FII_DII"                   # relative to the cpr_markov_rl_pipeline folder
+api: "https://api.moneycontrol.com/swiftapi/v1/fii_dii/cash?section=daily&startDate={start}&endDate={end}"
+first_year: 2014                                      # one request per calendar year, from here to today
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+referer: "https://www.moneycontrol.com/markets/fii-dii-data/"
+gap_s: [2.0, 4.0]                                     # pause between requests
+
+# NSE releases the provisional FII/DII figures in the evening after the close, so day D is usable from the next session
+release_ist: "19:00"
+india_calendar: "data/market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv"
+bhavcopy_dir: "../watchlist_pipeline/data/market_data/bhavcopy/nse"   # NSE sessions before the NIFTY 50 history starts
+
+# NSE files already on disk, used to check the moneycontrol numbers where they overlap
+check_files:
+  nse_2014_2023: "FIIDII_cash_2013_2023.csv"          # Date (dd-Mon-yyyy), Dii, Fii (net, Rs crore)
+  nse_recent: "fii-dii-daily-data-2026-12-18.csv"     # Date, FII net (₹ Cr), DII net (₹ Cr) ...

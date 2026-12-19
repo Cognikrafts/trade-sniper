@@ -1,0 +1,15 @@
+# symbols.yaml - config for steps/nse_symbols.py
+# NSE symbol changes, name changes and delistings, plus a listing history worked out from the bhavcopies.
+
+root: "data/market_context/symbols"                    # relative to the cpr_markov_rl_pipeline folder
+bhavcopy_dir: "../watchlist_pipeline/data/market_data/bhavcopy/nse"   # daily NSE bhavcopies (UDiFF), 2016 ->
+equity_list: "../watchlist_pipeline/data/market_data/reference/EQUITY_L.csv"
+series: ["EQ", "BE", "BZ", "SM", "ST", "SZ"]           # equity series kept (EQ main board, BE/BZ trade-to-trade, SM/ST SME)
+stopped_after_sessions: 10      # a symbol absent from the last N bhavcopies counts as stopped trading
+match_days: 15                  # a symbol change / delisting within this many days of the last trade explains it
+
+archives:                       # NSE archive files (plain download)
+  symbolchange: "https://nsearchives.nseindia.com/content/equities/symbolchange.csv"
+  namechange: "https://nsearchives.nseindia.com/content/equities/namechange.csv"
+  delisted: "https://nsearchives.nseindia.com/content/equities/delisted.csv"
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"

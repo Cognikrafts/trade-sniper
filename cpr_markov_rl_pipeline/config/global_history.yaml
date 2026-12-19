@@ -1,0 +1,55 @@
+# global_history.yaml - config for steps/global_index_history.py
+# Daily OHLC for world indices from the chart feed behind moneycontrol's index pages (the same site
+# watchlist_pipeline/steps/global_indices.py reads its one-day snapshot from).
+#   US indices:   priceapi.moneycontrol.com/globaltechCharts/usMarket/index/history      (market: usMarket)
+#   all others:   priceapi.moneycontrol.com/globaltechCharts/globalMarket/index/history  (market: globalMarket)
+
+root: "data/market_context/global_indices"   # relative to the cpr_markov_rl_pipeline folder
+years: 10
+countback: 4000             # bars asked for (the US feed returns this many back from today, whatever `from` says)
+keep_live: false            # false = drop today's bar of a market that has not closed yet (a live price)
+drop_weekends: true         # drop bars dated Sat/Sun (feed errors: no index here trades on a weekend)
+
+warm_page: "https://www.moneycontrol.com/markets/global-indices/"     # opened once for cookies
+api: "https://priceapi.moneycontrol.com/globaltechCharts/{market}/index/history?symbol={symbol}&resolution=1D&from={frm}&to={to}&countback={countback}&currencyCode={ccy}"
+
+# NSE sessions used to map each bar to the first Indian session that could use it (the NIFTY 50 history from
+# steps/nse_index_history.py; dates after its last day fall back to weekdays)
+india_calendar: "data/market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv"
+india_open: "09:15"
+
+# tz + close = the market's local close time; close_ist is worked out per date (summer time included).
+# Close times are the current ones (e.g. Tokyo closes 15:30 since Nov 2024, 15:00 before; not modelled).
+indices:
+  dow:        {symbol: "INDU:IND", market: usMarket,     ccy: USD, name: "Dow Jones",          region: US,     tz: "America/New_York", close: "16:00"}
+  sp500:      {symbol: "SPX:IND",  market: usMarket,     ccy: USD, name: "S&P 500",            region: US,     tz: "America/New_York", close: "16:00"}
+  nasdaq:     {symbol: "CCMP:IND", market: usMarket,     ccy: USD, name: "Nasdaq Composite",   region: US,     tz: "America/New_York", close: "16:00"}
+  ftse:       {symbol: "gb;FTSE",  market: globalMarket, ccy: "",  name: "FTSE 100",           region: Europe, tz: "Europe/London",    close: "16:30"}
+  cac:        {symbol: "fr;CAC",   market: globalMarket, ccy: "",  name: "CAC 40",             region: Europe, tz: "Europe/Paris",     close: "17:30"}
+  dax:        {symbol: "de;qx",    market: globalMarket, ccy: "",  name: "DAX",                region: Europe, tz: "Europe/Berlin",    close: "17:30"}
+  gift_nifty: {symbol: "in;gsx",   market: globalMarket, ccy: "",  name: "GIFT Nifty",         region: India,  tz: "Asia/Kolkata",     close: "23:59",
+               note: "trades two sessions to 02:45 IST next day; the bar is treated as known after its date ends"}
+  nikkei:     {symbol: "JP;N225",  market: globalMarket, ccy: "",  name: "Nikkei 225",         region: Asia,   tz: "Asia/Tokyo",       close: "15:30"}
+  hang_seng:  {symbol: "cn;hsi",   market: globalMarket, ccy: "",  name: "Hang Seng",          region: Asia,   tz: "Asia/Hong_Kong",   close: "16:00"}
+  shanghai:   {symbol: "cn;shi",   market: globalMarket, ccy: "",  name: "Shanghai Composite", region: Asia,   tz: "Asia/Shanghai",    close: "15:00"}
+  kospi:      {symbol: "kr;KSPI",  market: globalMarket, ccy: "",  name: "KOSPI",              region: Asia,   tz: "Asia/Seoul",       close: "15:30"}
+  taiwan:     {symbol: "tw;IXTA",  market: globalMarket, ccy: "",  name: "Taiwan Weighted",    region: Asia,   tz: "Asia/Taipei",      close: "13:30"}
+  straits:    {symbol: "sg;STII",  market: globalMarket, ccy: "",  name: "Straits Times",      region: Asia,   tz: "Asia/Singapore",   close: "17:00"}
+  jakarta:    {symbol: "id;JSC",   market: globalMarket, ccy: "",  name: "Jakarta Composite",  region: Asia,   tz: "Asia/Jakarta",     close: "16:00"}
+  set:        {symbol: "th;SETI",  market: globalMarket, ccy: "",  name: "SET",                region: Asia,   tz: "Asia/Bangkok",     close: "16:30"}
+
+browser:
+  channel: "chrome"
+  executable_path: null
+  extra_args: []
+
+timing:
+  attempts: 3
+  warmup_s: [2, 4]
+  settle_s: [4, 7]
+  api_gap_s: [2, 5]
+
+user_agents:
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"

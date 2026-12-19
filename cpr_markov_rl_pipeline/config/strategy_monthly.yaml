@@ -1,0 +1,12 @@
+# Overlay for monthly CPR (spec FR-CPR-02, FR-EXT-04: 20-session hold). Use with --overlay.
+cpr:
+  timeframe: monthly
+  width_window: 36                     # 3 years of months
+  width_min_periods: 12
+  virgin_lookback: 12
+levels:
+  entry_window_days: 5
+  max_hold_days: 20
+  sl_buffer_atr: 0.5
+  sl_atr_mult: 4.5                     # about sqrt(20) daily ATRs
+  min_risk_atr: 1.1

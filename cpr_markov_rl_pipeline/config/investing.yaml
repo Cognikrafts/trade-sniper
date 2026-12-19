@@ -1,0 +1,38 @@
+# Daily history from investing.com (steps/investing_history.py). For own research only: investing.com's terms do not
+# allow redistributing its data.
+root: "data/market_context/investing"                 # relative to the cpr_markov_rl_pipeline folder
+api: "https://api.investing.com/api/financialdata/historical/{id}?start-date={start}&end-date={end}&time-frame=Daily&add-missing-rows=false"
+domain_id: "in"
+first_year: 2016                                      # one request per instrument and calendar year
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+gap_s: [2.0, 4.0]
+india_calendar: "data/market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv"
+bhavcopy_dir: "../watchlist_pipeline/data/market_data/bhavcopy/nse"   # NSE sessions before the NIFTY 50 history starts
+
+# id = the page's instrument_id. close_ist = when a bar dated D is final, as "+days HH:MM" IST after D
+instruments:
+  usd_inr:
+    id: 160
+    name: "USD/INR"
+    page: "https://in.investing.com/currencies/usd-inr-historical-data"
+    close_ist: "+1 03:30"               # 24-hour FX market: day D closes 17:00 New York = about 03:30 IST on D+1
+  gift_nifty:
+    id: 1209756
+    name: "GIFT Nifty 50 futures (continuous)"
+    page: "https://in.investing.com/indices/gift-nifty-50-c1-futures-historical-data"
+    close_ist: "+1 02:45"               # NSE IX session for D runs to 02:45 IST on D+1
+  brent:
+    id: 8833
+    name: "Brent crude oil futures (front month, USD/bbl)"
+    page: "https://in.investing.com/commodities/brent-oil-historical-data"
+    close_ist: "+1 03:30"               # ICE Brent trades to 23:00 London = about 03:30-04:30 IST on D+1
+  dxy:
+    id: 942611
+    name: "US Dollar Index (DXY)"
+    page: "https://in.investing.com/indices/usdollar-historical-data"
+    close_ist: "+1 03:30"               # ICE: day D ends 17:00 New York = about 03:30 IST on D+1
+  india_10y:
+    id: 24014
+    name: "India 10Y government bond yield (%)"
+    page: "https://in.investing.com/rates-bonds/india-10-year-bond-yield-historical-data"
+    close_ist: "+0 17:30"               # Indian bond market closes 17:00 IST: day D is usable from the next session

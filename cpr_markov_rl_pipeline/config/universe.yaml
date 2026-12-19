@@ -1,0 +1,46 @@
+# universe.yaml - config for steps/nifty_universe.py
+# Point-in-time index members (no survivorship bias): who was in NIFTY 500 (and NIFTY Microcap 250) on any day since
+# start, with the industry NSE gave each stock at the time.
+#
+# Sources:
+#   current lists     NSE's constituent files today
+#   announcements     NSE Indices press releases (niftyindices.com/media): every inclusion / exclusion with its
+#                     effective date, read with pdftotext -raw (xpdf / poppler; must be on PATH)
+#   archived lists    Wayback Machine copies of the same constituent files (with Industry), used as anchors:
+#                     between two anchors the list is rebuilt from the announcements, and each anchor checks it
+
+root: "data/market_context/universe"        # relative to the cpr_markov_rl_pipeline folder
+start: "2016-01-01"
+pdftotext: "pdftotext"
+media_page: "https://www.niftyindices.com/media"
+press_url: "https://www.niftyindices.com/Press_Release/{id}.pdf"
+# announcements not about equity index members (skipped when downloading)
+skip_titles: "launch|fixed income|bond|\\bSDL\\b|T-Bill|\\bCD Index|\\bCP Index|maturity|dissemination|\\bAIF\\b|G-Sec|gilt|methodology|meeting of the|tracking error|consultation|holiday|IOSCO|webinar|award"
+symbols_dir: "data/market_context/symbols"
+# extra source of industries (today's NIFTY Total Market list = NIFTY 500 + Microcap 250)
+industry_extra: "../watchlist_pipeline/data/market_data/reference/ind_niftytotalmarket_list.csv"  # symbol_map.csv / namechange.csv from steps/nse_symbols.py
+wayback_cdx: "http://web.archive.org/cdx/search/cdx?url={url}&output=json&fl=timestamp,statuscode,digest&filter=statuscode:200&collapse=digest"
+wayback_get: "http://web.archive.org/web/{ts}id_/{url}"
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+gap_s: [0.6, 1.5]
+wayback_gap_s: [6, 10]
+
+indices:
+  nifty500:
+    names: ["NIFTY 500", "Nifty 500", "CNX 500", "S&P CNX 500"]
+    current: "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
+    archived:                                  # every address the file has had
+      - "niftyindices.com/IndexConstituent/ind_nifty500list.csv"
+      - "nseindia.com/content/indices/ind_nifty500list.csv"
+      - "www1.nseindia.com/content/indices/ind_nifty500list.csv"
+      - "archives.nseindia.com/content/indices/ind_nifty500list.csv"
+      - "nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"
+      - "nseindia.com/content/indices/ind_cnx500list.csv"      # the name before 2016 (copies to Mar-2015)
+  microcap250:
+    start: "2021-05-10"                        # launched that day (ind_prs10052021): no members before it
+    names: ["NIFTY Microcap 250", "Nifty Microcap 250", "NIFTY MICROCAP 250"]
+    current: "https://nsearchives.nseindia.com/content/indices/ind_niftymicrocap250_list.csv"
+    archived:
+      - "niftyindices.com/IndexConstituent/ind_niftymicrocap250_list.csv"
+      - "archives.nseindia.com/content/indices/ind_niftymicrocap250_list.csv"
+      - "nsearchives.nseindia.com/content/indices/ind_niftymicrocap250_list.csv"

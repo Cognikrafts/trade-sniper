@@ -1,0 +1,32 @@
+# macro_events.yaml - config for steps/macro_events.py
+# Macro event dates from official sources only (no hand-typed dates):
+#   US FOMC      federalreserve.gov meeting calendar + historical year pages; each statement's own press release
+#                gives its release time ("For release at 2:00 p.m. EDT")
+#   RBI MPC      rbi.org.in "Monetary Policy" page, one form post per financial year: the date heading above each
+#                "Resolution of the Monetary Policy Committee" (decision) and "Minutes of the ... Meeting" (minutes)
+#   Union Budget indiabudget.gov.in: each budget's speech (.docx) starts with the date it was presented
+
+root: "data/market_context/macro_events"     # relative to the cpr_markov_rl_pipeline folder
+first_year: 2016                             # calendar year (FOMC, Budget) / financial year ending (RBI: 2017 = 2016-17)
+india_calendar: "data/market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv"
+bhavcopy_dir: "../watchlist_pipeline/data/market_data/bhavcopy/nse"   # NSE session dates before the NIFTY history
+india_open: "09:15"
+india_close: "15:30"
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+gap_s: [1.0, 2.5]
+
+fomc:
+  calendar: "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"     # the last ~5 years + next year
+  historical: "https://www.federalreserve.gov/monetarypolicy/fomchistorical{year}.htm"
+  statement: "https://www.federalreserve.gov/newsevents/pressreleases/monetary{ymd}a.htm"
+  tz: "America/New_York"
+
+rbi:
+  page: "https://www.rbi.org.in/Scripts/Annualpolicy.aspx"
+  tz: "Asia/Kolkata"
+
+budget:
+  home: "https://www.indiabudget.gov.in/"
+  archive: "https://www.indiabudget.gov.in/previous_union_budget.php"
+  # where each budget's speech .docx sits, tried in order (paths relative to that budget's folder)
+  speech_docx: ["doc/budget_speech.docx", "ub{fy}/bs/bs.docx"]

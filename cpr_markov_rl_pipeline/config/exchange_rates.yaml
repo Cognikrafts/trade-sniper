@@ -1,0 +1,34 @@
+# exchange_rates.yaml - config for steps/te_commodity_chart.py (same chart reader as the commodities)
+#   python steps/te_commodity_chart.py --config config/exchange_rates.yaml
+# 10Y chart = weekly points, 1Y chart = daily points (the site has no daily 10-year chart).
+
+root: "data/market_context/exchange_rates"   # relative to the cpr_markov_rl_pipeline folder
+base: "https://tradingeconomics.com/"
+catalog: "exchange_rates.csv"
+log: "exchange_rates.log"
+
+pages:                                      # page path -> label
+  india/currency: "USD/INR (rupees per US dollar)"
+  united-states/currency: "US Dollar Index (DXY)"
+
+spans:
+  - {button: "10Y", suffix: "10y_weekly", min_years: 9.5, max_years: 10.5}
+  - {button: "1Y", suffix: "1y_daily", min_years: 0.9, max_years: 1.1}
+
+browser:
+  channel: "chrome"
+  executable_path: null
+  extra_args: []
+
+timing:
+  attempts: 3
+  warmup_s: [2, 4]
+  load_wait_s: 8
+  chart_wait_s: 30
+  span_gap_s: [3, 6]
+  page_pause_s: [10, 25]
+
+user_agents:
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+  - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0"

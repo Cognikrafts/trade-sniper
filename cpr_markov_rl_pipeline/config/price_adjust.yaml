@@ -1,0 +1,30 @@
+# DQ-03 price adjustment (steps/price_adjust.py): splits, bonuses, consolidations, rights and demergers applied to the
+# daily bhavcopy
+root: "data/prices"                                   # relative to the cpr_markov_rl_pipeline folder
+bhavcopy_dir: "../watchlist_pipeline/data/market_data/bhavcopy/nse"
+corporate_actions: "data/market_context/corporate/corporate_actions.csv"
+symbol_map: "data/market_context/symbols/symbol_map.csv"
+listing_history: "data/market_context/symbols/listing_history.csv"   # extra renames found from ISIN continuity
+index_close: "data/market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv"
+
+series: ["EQ", "BE"]                                  # DQ-02: bhavcopy series kept. BE = trade-to-trade (delivery only): kept so a stock's history has no holes; filter on the series column to trade EQ only
+action_series: ["EQ", "BE", "BZ", "SM", "ST"]         # corporate-action rows used (skips GS, IV, RR, ...)
+
+# Each factor is checked against the market: on the ex-date, ex_close / last_close should equal the factor give or
+# take one normal day's move. (The bhavcopy's previous close is NOT adjusted by NSE on ex-dates, so it cannot be used.)
+check:
+  day_move: 0.12                  # |ln(market ratio / factor)| within this = confirmed
+  max_move: 0.25                  # factor still right when the stock also moved up to this (a 20% price band)
+  max_gap_days: 7                 # check only when the stock traded within this many days before the ex-date
+  search_sessions: 5              # a factor whose drop is not on the ex-date is looked for this many sessions around it
+
+# Actions with no ratio in the text: factor = ex_close / last_close when inside this range (an approximation that
+# also contains that day's normal move)
+market_implied:
+  kinds: ["demerger"]
+  min_factor: 0.30
+  max_factor: 0.95
+
+review:
+  move: 0.20                      # DQ-04: flag adjusted daily moves above this
+  market_move: 0.05               # ... and mark the day as market-wide when NIFTY 50 moved more than this

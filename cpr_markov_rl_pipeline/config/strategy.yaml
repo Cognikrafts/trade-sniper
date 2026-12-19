@@ -1,0 +1,160 @@
+# CPR + Markov + RL strategy: every parameter of the model in one file (spec NFR-03).
+# Spec: docs/CPR_Markov_RL_Recommendation_eng.md. Section numbers below refer to it.
+# Paths are relative to cpr_markov_rl_pipeline/.
+
+paths:
+  prices_glob: "data/prices/eq_daily_*.csv.gz"         # adjusted EQ+BE bars from steps/price_adjust.py (DQ-03)
+  members: "data/market_context/universe/members_nifty500.csv"   # point-in-time Nifty 500 (DR-02/04)
+  market: "data/market_context"
+  model_dir: "data/model"                               # panel cache, runs, reports
+  holdout_lock: "data/model/HOLDOUT_USED.json"          # written when Y10 is run (FR-VAL-03)
+
+# ---- study calendar (section 8.2) -----------------------------------------------------------------------------
+years:
+  y1_start: "2016-12-19"              # Y1 = 19-Dec-2016 .. 18-Dec-2017; Yk starts 19-Dec of 2015+k
+  count: 10
+folds:                                 # train / validate (tuning) / test, as year numbers
+  - {name: fold1, train: [1, 5], validate: 6, test: 7}
+  - {name: fold2, train: [2, 6], validate: 7, test: 8}
+  - {name: fold3, train: [3, 7], validate: 8, test: 9}
+  - {name: holdout, train: [4, 8], validate: 9, test: 10, holdout: true}
+gap_sessions: 10                       # FR-VAL-01: sessions dropped between train and the next period
+
+# ---- data (section 5.1) ---------------------------------------------------------------------------------------
+data:
+  trade_series: ["EQ"]                 # DQ-02: only EQ rows are traded (BE is trade-to-trade, no intraday)
+  min_turnover_cr: 5.0                 # 20-session median traded value (Rs crore, raw) to be tradable
+  max_bar_gap_sessions: 1              # DQ-05: CPR needs yesterday's bar; a stock missing a session is not traded
+
+# ---- CPR (FR-CPR, Appendix A, section 11) ---------------------------------------------------------------------
+cpr:
+  timeframe: daily                     # daily | weekly | monthly (FR-CPR-02)
+  width_window: 250                    # per-stock width percentile over the last N periods (FR-CPR-03)
+  width_min_periods: 60
+  narrow_pct: 0.30                     # below the stock's 30th percentile = Narrow
+  wide_pct: 0.70                       # above the 70th = Wide
+  virgin_lookback: 250                 # untouched virgin CPRs tracked for this many periods (FR-CPR-05)
+
+# ---- trade levels (FR-LVL) ------------------------------------------------------------------------------------
+levels:
+  direction: long                      # long only (decision 2); short not built in v1
+  entry_types: [tc, breakout]          # FR-ENT-01 actions besides Skip; tc = at TC, breakout = above previous high
+  atr_period: 14
+  sl_buffer_atr: 0.10                  # SL = BC - 0.10 x ATR ...
+  sl_atr_mult: 1.0                     # ... or Entry - 1.0 x ATR, whichever is tighter (FR-LVL-01)
+  min_risk_atr: 0.25                   # but never closer than 0.25 x ATR to entry (noise and costs)
+  min_rr_t1: 1.5                       # FR-LVL-04
+  entry_window_days: 1                 # sessions an order stays live from the decision day
+  max_hold_days: 1                     # FR-EXT-04: 1 for daily CPR (exit at the close), 5 weekly, 20 monthly
+  t1_fraction: 1.0                     # share sold at T1 when no exit agent: 1.0 = all out at T1
+  cancel_on_gap: true                  # FR-EVT-04 using the open: no trade when it opens at/below SL or at/above T1
+
+# ---- sizing (FR-LVL-06, decision: 10 lakh, 1% risk) -----------------------------------------------------------
+sizing:
+  capital: 1000000
+  risk_pct: 1.0                        # 1R = 1% of capital
+  max_position_pct: 20                 # cap on one position's value (% of capital)
+
+# ---- ranking (FR-RANK) ----------------------------------------------------------------------------------------
+ranking:
+  top_n: 5
+  max_per_sector: 2
+
+# ---- Variant A: plain CPR rules -------------------------------------------------------------------------------
+variant_a:
+  entry_type: tc
+  relations: [higher, inside]          # today's CPR vs yesterday's
+  width_classes: [narrow]
+  close_above_tc: true                 # yesterday's close above today's TC
+  rank_by: width_pct                   # narrowest first
+
+# ---- transaction costs (FR-COST). Rates change: check every one before go-live (FR-COST-03). ------------------
+# Percentages are of the traded value. GST applies to brokerage + exchange charges + SEBI fee.
+costs:
+  stress: 1.0                          # FR-COST-04: run 1.0 / 1.5 / 2.0
+  intraday:                            # used when max_hold_days == 1 (square off the same day)
+    brokerage_pct: 0.03
+    brokerage_max: 20.0                # Rs per order
+    stt_buy_pct: 0.0
+    stt_sell_pct: 0.025
+    exchange_pct: 0.00297              # NSE transaction charge
+    sebi_pct: 0.0001                   # Rs 10 per crore
+    stamp_buy_pct: 0.003
+    gst_pct: 18.0
+    dp_per_sell: 0.0
+    slippage_pct: 0.05                 # per side
+  delivery:
+    brokerage_pct: 0.0
+    brokerage_max: 0.0
+    stt_buy_pct: 0.1
+    stt_sell_pct: 0.1
+    exchange_pct: 0.00297
+    sebi_pct: 0.0001
+    stamp_buy_pct: 0.015
+    gst_pct: 18.0
+    dp_per_sell: 15.93                 # depository charge per scrip sold, incl. GST
+    slippage_pct: 0.05
+
+# ---- validation (section 8) -----------------------------------------------------------------------------------
+validation:
+  seed: 20161219
+  bootstrap_block: 20                  # FR-VAL-05
+  bootstrap_resamples: 10000
+  random_runs: 1000                    # FR-VAL-06
+  min_paired_trades: 900               # FR-VAL-09
+
+# ---- HMM regimes (FR-REG) -------------------------------------------------------------------------------------
+regime:
+  n_states: 3
+  retrain_months: 3                    # FR-REG-04: quarterly
+  window_years: 3                      # rolling training window
+  min_years: 1                         # first fit once this much history exists
+  min_seq: 20                          # a stock needs this many periods in the window to join the fit
+  min_stocks: 50                       # no fit (regime unknown) until this many stocks qualify
+  n_iter: 50
+
+# ---- Markov layer (FR-MKV) ------------------------------------------------------------------------------------
+markov:
+  half_life_sessions: 250              # FR-MKV-03: about 1 year
+  prior_strength: 5                    # FR-MKV-04: pseudo-trades pulling a cell toward its parent rate
+  min_obs: 30                          # FR-MKV-06: below this effective count, use the pooled cell
+  rr_band_edges: [1.7, 2.0, 2.5]       # split every table by R:R to T1 (rr >= 1.5 by rule); [] = no split
+  prob_threshold: 0.60                 # section 11 default; Variant B tunes it on validation years
+
+# ---- Variant B: A + regime + Markov filter, tuned on validation years only (FR-VAL-02) ------------------------
+variant_b:
+  rank_by: ev_R                        # FR-RANK-01 expected R after costs
+  grid:
+    scope: [a_rules, all_states]       # A's setups only, or every TC setup the tables rate
+    min_ev_R: [0.0, 0.1, 0.2]
+    min_p_t1: [0.0, 0.35, 0.45, 0.60]
+    skip_regimes: [[], [trending_down]]
+
+# ---- Market mood (FR-MKT-02..05). Thresholds are per day, scaled by sqrt(period length); fixed a priori --------
+mood:
+  thresholds:
+    sp500_ret: 0.005                   # S&P 500 move beyond +-0.5% a day
+    brent_ret: 0.015                   # Brent beyond +-1.5% a day (up is bad for India)
+    usd_inr_ret: 0.0025                # USD/INR beyond +-0.25% a day (up = weaker rupee, bad)
+    vix_chg: 0.05                      # India VIX log change beyond +-5% a day (up is bad)
+    fii_z: 0.5                         # FII net buying, z-score of the period sum vs the trailing year
+    breadth_adv: 0.60                  # >60% of index members up = +1, <40% = -1
+  fii_z_window: 250
+  risk_on: 3                           # FR-MKT-04 / section 11
+  risk_off: -3
+
+# ---- Event rules (FR-EVT-01..03; FR-EVT-04 is the simulator's gap cancel) ---------------------------------------
+events:
+  decision_time: "08:30:00"            # section 10: morning go/no-go; results meetings announced before this count
+  policy_events: [rbi_mpc_decision, union_budget, union_budget_interim, fomc_statement]
+  policy_size: 0.5                     # FR-EVT-02 default
+  vix_high: 20                         # FR-EVT-03: "elevated" by market convention
+  vix_size: 0.5
+  unscheduled:                         # off-cycle decisions: not knowable at the decision, so no size rule
+    fomc_statement: ["2020-03-03", "2020-03-15", "2020-03-23"]
+    rbi_mpc_decision: ["2020-03-27", "2020-05-22", "2022-05-04"]
+
+# ---- Variant B+G: B (settings chosen as in phase 2) + mood + events; mood use tuned on validation years --------
+variant_g:
+  events_on: true                      # FR-EVT rules are Must: always applied
+  mood_action: [none, skip_risk_off, half_risk_off, risk_on_only, skip_negative]
