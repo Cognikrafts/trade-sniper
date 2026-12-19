@@ -69,3 +69,12 @@ def test_same_day_exit_uses_intraday_costs():
     b = B.finish(pd.DataFrame([{**row, "days_held": 2}]), cfg)
     assert a["cost"][0] < b["cost"][0]                                   # delivery STT is far higher
     assert a["ret0"][0] + a["ret1"][0] == pytest.approx(a["ret"][0])
+
+
+def test_holdout_run_refused_once_locked(tmp_path):
+    from cprml import holdout
+    lock = tmp_path / "HOLDOUT_USED.json"
+    lock.write_text('{"run_at": "earlier"}')
+    cfg = {"paths": {"holdout_lock": str(lock)}}
+    with pytest.raises(V.HoldoutError):
+        holdout.run(cfg, "x")

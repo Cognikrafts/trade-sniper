@@ -5,6 +5,7 @@
   python -m cprml.run phase1 --overlay config/strategy_weekly.yaml   # the same on weekly CPR
   python -m cprml.run phase2 --overlay config/strategy_weekly.yaml   # HMM + Markov (Variant B) vs A
   python -m cprml.run phase3 --overlay config/strategy_weekly.yaml   # + mood and event rules (B+G) vs B
+  python -m cprml.run holdout --overlay config/strategy_weekly.yaml --run-once   # Y10, once, then locked
 Y10 is never touched here (FR-VAL-03).
 """
 from __future__ import annotations
@@ -134,8 +135,9 @@ def phase1(cfg: dict, refresh: bool = False) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["build", "phase1", "phase2", "phase3"])
+    ap.add_argument("cmd", choices=["build", "phase1", "phase2", "phase3", "holdout"])
     ap.add_argument("--config")
+    ap.add_argument("--run-once", action="store_true", help="confirm the one-time Y10 holdout run")
     ap.add_argument("--overlay", help="YAML merged over the config, e.g. config/strategy_weekly.yaml")
     ap.add_argument("--refresh", action="store_true")
     a = ap.parse_args()
@@ -150,9 +152,14 @@ def main() -> None:
     elif a.cmd == "phase2":
         from . import phase2
         phase2.run(cfg, a.refresh)
-    else:
+    elif a.cmd == "phase3":
         from . import phase3
         phase3.run(cfg, a.refresh)
+    else:
+        if not a.run_once:
+            ap.error("holdout runs Y10 once and locks it: add --run-once to confirm")
+        from . import holdout
+        holdout.run(cfg, data_version(cfg), refresh_regimes=a.refresh)
 
 
 if __name__ == "__main__":
