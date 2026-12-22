@@ -346,10 +346,13 @@ def calibrate(cfg, day=None):
 
     Xd, yd, wv = X.apply(demean).values, demean(fw["y"]).values, wts.values
     b0 = np.array([prior[k] for k in feats])
+    free = np.array([k not in (m.get("drift_locked") or []) for k in feats])     # locked ones stay at the prior
+    yd = yd - Xd[:, ~free] @ b0[~free]
     var = (Xd ** 2 * wv[:, None]).sum(0) / max(wv.sum(), 1e-9)
     lam = np.where(var > 1e-9, fb["prior_strength"] * var, 1.0)
-    beta = np.clip(np.linalg.solve((Xd * wv[:, None]).T @ Xd + np.diag(lam), (Xd * wv[:, None]).T @ yd + lam * b0),
-                   *fb["coef_bounds"])
+    Xf, lf, beta = Xd[:, free], lam[free], b0.copy()
+    beta[free] = np.clip(np.linalg.solve((Xf * wv[:, None]).T @ Xf + np.diag(lf),
+                                         (Xf * wv[:, None]).T @ yd + lf * b0[free]), *fb["coef_bounds"])
     drift_coef = {k: round(float(v), 5) for k, v in zip(feats, beta)}
 
     # 3. Platt calibration
@@ -471,7 +474,8 @@ def calibrate(cfg, day=None):
                    + ", ".join(f"{i} {v:.0%}" for i, v in ex.items()) + " |")
     rep += ["", "## Drift coefficients", "", "| feature | prior | previous | new |", "|---|---|---|---|"]
     for k in feats:
-        rep.append(f"| {k} | {prior[k]:+.4f} | {old['drift_coef'].get(k, prior[k]):+.4f} | {drift_coef[k]:+.4f} |")
+        rep.append(f"| {k} | {prior[k]:+.4f} | {old['drift_coef'].get(k, prior[k]):+.4f} | {drift_coef[k]:+.4f}"
+                   f"{' (locked)' if k in (m.get('drift_locked') or []) else ''} |")
     rep += ["", f"Volatility multiplier: previous {old['vol_mult']:.3f} -> realised/simulated {raw_mult:.3f} -> new {vol_mult:.3f}",
             f"Platt P(T1): fitted {fit_t1} -> used {platt_t1};  Platt P(SL): fitted {fit_sl} -> used {platt_sl}",
             "", "Backtest rows have no fundamental / news / red-flag history; those coefficients move only with live outcomes."]

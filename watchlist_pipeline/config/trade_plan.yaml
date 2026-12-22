@@ -52,7 +52,9 @@ model:
                                          # ranks stocks well, but as plan drift it made plans worse out of sample
                                          # (backtest Dec 2024-Nov 2026, actionable plans: -0.031R vs +0.002R without it).
                                          # Momentum still works through Stage 1 (pillar P, avoid gate) and the universe.
-                                         # x_momentum is still recorded, so feedback calibrate can refit it from outcomes.
+                                         # x_momentum is still recorded, so it can be refitted after removing it from drift_locked.
+  drift_locked: [momentum]               # feedback never refits these: they stay at the prior above, whatever
+                                         # calibration.yaml says
   drift_ref: 0.10
   fundamental_center: 50
   fundamental_scale: 25
