@@ -276,6 +276,8 @@ Verdicts:
 
 **Learning loop** (`steps/trade_feedback.py`, run by `trade_plan` before each plan):
 1. Replay every journal plan on the bars that came after it, with all three after-T1 rules. This gives the fill, T1, SL, T2, R, days to T1 and MFE/MAE.
+   The fill day counts: a stop or T1 hit after the fill on that day is used, and a limit or market order that opens at or below its stop is cancelled.
+   After a change to these rules, rerun `trade_feedback.py seed`: rows already in `trade_backtest.csv` keep the old scoring.
 2. Refit the volatility multiplier, the drift coefficients and the Platt calibration of P(T1).
 3. Set `min_p_t1` to the **smallest threshold whose plans really reached T1 ≥ 70%** of the time.
 4. Pick the after-T1 rule.

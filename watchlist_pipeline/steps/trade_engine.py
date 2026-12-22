@@ -44,7 +44,8 @@ def load_cfg(path):
         for k in ("version", "vol_mult", "platt_t1", "platt_sl", "min_p_t1", "platt_t1_by_regime"):
             if k in learned:
                 cal[k] = learned[k]
-        cal["drift_coef"].update(learned.get("drift_coef", {}))
+        locked = cfg["model"].get("drift_locked") or []            # these stay at the prior
+        cal["drift_coef"].update({k: v for k, v in learned.get("drift_coef", {}).items() if k not in locked})
         if a1["mode"] == "auto" and learned.get("after_t1_mode") in MODES:
             cal["after_t1_mode"] = learned["after_t1_mode"]
     cfg["calib"] = cal
@@ -247,7 +248,7 @@ def first_hit(running, levels, below):
 def protective_exit(mode, Op, Hp, Lp, tT, T, entry, atr, trail_atr):
     """Stop on the remaining half after T1, for every path and every T1 candidate.
 
-    Op/Hp/Lp: (n, H) prices from the day after fill; tT: (n, M) first day each target is touched (H = never).
+    Op/Hp/Lp: (n, H) prices from the fill day; tT: (n, M) first day each target is touched (H = never).
     Returns (day of the protective exit, exit price), each (n, M); day = H when the stop is never hit.
     breakeven: stop at entry;  t1: stop at T1;  trail: max(entry, highest high since T1 day - trail_atr x ATR)
     (the high of day t moves the stop from day t + 1). A gap below the stop fills at the open.
@@ -276,7 +277,7 @@ def protective_exit(mode, Op, Hp, Lp, tT, T, entry, atr, trail_atr):
 def evaluate_entry(sim, mu, c0, entry, kind, stops, targets_fn, ctx, cfg, keep_all=False):
     """Best (T1, T2) for every stop of one entry. Returns list of plan dicts."""
     O, Hh, L, C = sim.paths(mu)
-    N, W, H = O.shape[0], sim.W, sim.H
+    N, W = O.shape[0], sim.W
     e = math.log(entry / c0)
     if kind == "market":
         f = np.full(N, -1)
@@ -288,15 +289,27 @@ def evaluate_entry(sim, mu, c0, entry, kind, stops, targets_fn, ctx, cfg, keep_a
         f = np.where(filled, win.argmax(axis=1), -1)
         o_f = O[np.arange(N), np.maximum(f, 0)]
         ep = c0 * np.exp(np.maximum(e, o_f) if kind == "stop" else np.minimum(e, o_f))
-    p_fill = filled.mean()
-    if p_fill < 0.02:
+    p_touch = filled.mean()
+    if p_touch < 0.02:
         return []
     sel = np.where(filled)[0]
-    idx = f[sel, None] + 1 + np.arange(H)[None, :]
+    # day 0 = the fill day (market: the first session); a limit / stop order is then held for sim.H more sessions
+    off = 0 if kind == "market" else 1
+    H = sim.H + off                                                                # days in the window; H = "never"
+    idx = f[sel, None] + 1 - off + np.arange(H)[None, :]
     Ow, Hw, Lw, Cw = (np.take_along_axis(a[sel], idx, axis=1) for a in (O, Hh, L, C))
-    Op, Hp, Lp = c0 * np.exp(Ow), c0 * np.exp(Hw), c0 * np.exp(Lw)
     ep = ep[sel]
+    open0 = Ow[:, 0].copy()
+    if off:                                                                        # same rules as fill_day_bar()
+        ep_l = np.log(ep / c0)
+        after0 = np.minimum(ep_l, Cw[:, 0])                                        # low known to come after the fill
+        Ow[:, 0] = ep_l
+        if kind == "limit":
+            Hw[:, 0] = np.where(open0 <= e, Hw[:, 0], np.maximum(ep_l, Cw[:, 0]))
+    Op, Hp, Lp = c0 * np.exp(Ow), c0 * np.exp(Hw), c0 * np.exp(Lw)
     runmin, runmax = np.minimum.accumulate(Lw, axis=1), np.maximum.accumulate(Hw, axis=1)
+    if kind == "stop":
+        runmin_late = np.minimum.accumulate(np.concatenate([after0[:, None], Lw[:, 1:]], axis=1), axis=1)
     c_end = c0 * np.exp(Cw[:, -1])
 
     lc, cc, cal = cfg["levels"], cfg["costs"], cfg["calib"]
@@ -312,7 +325,10 @@ def evaluate_entry(sim, mu, c0, entry, kind, stops, targets_fn, ctx, cfg, keep_a
         if len(T) < 2:
             continue
         lt = np.log(T / c0)
-        tS = first_hit(runmin, [math.log(S / c0)], below=True)[:, 0]
+        s_l = math.log(S / c0)
+        tS = first_hit(runmin, [s_l], below=True)[:, 0]
+        if kind == "stop":                                 # opened below SL, then rallied to the entry: that low is old
+            tS = np.where(open0 <= s_l, first_hit(runmin_late, [s_l], below=True)[:, 0], tS)
         stop_px = np.minimum(S, Op[np.arange(len(sel)), np.minimum(tS, H - 1)])
         tT = first_hit(runmax, lt, below=False)                                    # (n, M)
         tP, prot_px = protective_exit(mode, Op, Hp, Lp, tT, T, entry, atr, trail_atr)
@@ -328,10 +344,18 @@ def evaluate_entry(sim, mu, c0, entry, kind, stops, targets_fn, ctx, cfg, keep_a
         pnl = np.where(stopped, stop_px[:, None, None] - e3,
                        np.where(hit1, f1 * (T[None, :, None] - e3) + (1 - f1) * (rem_px - e3), c_end[:, None, None] - e3))
         R = pnl / risk
+        exit_day = np.maximum(np.where(stopped, tSb, np.where(to_t2, t2, np.where(to_p, tp, H))) - off, 0)
+        p_fill = p_touch
+        if kind != "stop":                                 # opens at / below SL: the order is cancelled, not filled
+            keep = open0 > s_l
+            if not keep.all():
+                if keep.sum() < 0.02 * N:
+                    continue
+                p_fill = p_touch * keep.mean()
+                R, stopped, hit1, to_t2, exit_day, tT = (a[keep] for a in (R, stopped, hit1, to_t2, exit_day, tT))
         ev, sd = R.mean(axis=0), R.std(axis=0)
         p_sl_raw, p_t1_raw, p_t2 = stopped.mean(axis=0), hit1.mean(axis=0), to_t2.mean(axis=0)
         p_t1 = platt(p_t1_raw, cal["platt_t1"])
-        exit_day = np.where(stopped, tSb, np.where(to_t2, t2, np.where(to_p, tp, H)))
         cost_R = cc["round_trip_pct"] / 100 * entry / risk
         pen = ctx["results_penalty"] + (cc["reach_penalty_R"] * np.maximum(0.0, cc["min_p_t2"] - p_t2) if f1 < 1 else 0.0)
         score = p_fill * (ev - cost_R - cc["risk_aversion"] * sd - pen)
@@ -356,7 +380,7 @@ def evaluate_entry(sim, mu, c0, entry, kind, stops, targets_fn, ctx, cfg, keep_a
             if not np.isfinite(score[i, j]):
                 break
             h1 = hit1[:, i, 0]
-            d1 = tT[h1, i] + 1                                                     # sessions from fill to T1
+            d1 = tT[h1, i] + 1 - off                                                     # sessions from fill to T1
             plans.append({"entry": entry, "sl": S, "t1": T[i], "t2": T[j], "kind": kind, "p_fill": p_fill,
                           "p_sl_raw": p_sl_raw[i, 0], "p_sl": float(platt(p_sl_raw[i, 0], cal["platt_sl"])),
                           "p_t1_raw": p_t1_raw[i, 0], "p_t1": float(p_t1[i, 0]), "p_t2": p_t2[i, j],
@@ -497,13 +521,28 @@ def plan_stock(row, df, news, cfg, rng, explain=False, n_paths=None):
 
 
 # ============================================================================================ replay (real bars)
+def fill_day_bar(order, o, h, l, c, E, S):
+    """(open, high, low) of the fill day as the position saw it: only prices that came after the fill.
+    LIMIT      the low always follows the fill. The high does only if the bar opened at / below the entry; otherwise
+               it may be the morning high from before the dip, so only the close counts.
+    BUY-STOP   the high always follows the fill. The low may have come first; SL counts first, as everywhere here,
+               unless the bar opened at / below SL: then that low is known to be old and only the close counts."""
+    if order == "LIMIT":
+        ep = min(o, E)
+        return ep, (h if o <= E else max(ep, c)), l
+    ep = max(o, E)
+    return ep, h, (l if o > S else min(ep, c))
+
+
 def replay(p, fut, W, H, cost_pct, mode, trail_atr=2.0):
     """Apply the trade rules to real bars after the plan date (fut = later bars, oldest first).
-    Same rules as the simulation, with the given after-T1 stop mode. Also returns days to T1 and MFE/MAE in R."""
+    Same rules as the simulation, with the given after-T1 stop mode. The fill day counts (fill_day_bar): a stop hit on
+    it is a loss with days_held 0. A LIMIT / MARKET order whose fill bar opens at / below SL is cancelled, like the
+    paper executor does (exit_reason "cancelled", not filled). Also returns days to T1 and MFE/MAE in R."""
     r = {"filled": False, "fill_day": np.nan, "hit_t1": False, "hit_sl": False, "hit_t2": False,
          "exit_reason": "open", "R_gross": np.nan, "R_net": np.nan, "days_held": np.nan, "days_to_t1": np.nan,
          "mfe_R": np.nan, "mae_R": np.nan, "t1_known": False, "complete": False}
-    o, h, l, c = (fut[k].values for k in ("open", "high", "low", "close"))
+    o, h, l, c = (fut[k].to_numpy(dtype=float, copy=True) for k in ("open", "high", "low", "close"))
     n = len(fut)
     E, S, T1, T2 = p["entry"], p["sl"], p["t1"], p["t2"]
     atr = p.get("atr") or 0.0
@@ -514,7 +553,7 @@ def replay(p, fut, W, H, cost_pct, mode, trail_atr=2.0):
         return r
     order = p["order"]
     if order == "MARKET":
-        ep, start, fill = o[0], 0, 0
+        ep, start, fill, end = o[0], 0, 0, H - 1
     else:
         fill = None
         for i in range(min(W, n)):
@@ -525,10 +564,15 @@ def replay(p, fut, W, H, cost_pct, mode, trail_atr=2.0):
             if n >= W:
                 r.update(exit_reason="unfilled", complete=True, t1_known=True)
             return r
-        ep = min(o[fill], E) if order == "LIMIT" else max(o[fill], E)
-        start = fill + 1
+        start, end = fill, fill + H
+    if order != "BUY-STOP" and o[fill] <= S:
+        r.update(exit_reason="cancelled", complete=True, t1_known=True)
+        return r
+    if order != "MARKET":
+        o[fill], h[fill], l[fill] = fill_day_bar(order, o[fill], h[fill], l[fill], c[fill], E, S)
+        ep = o[fill]
+    day1 = 1 if order == "MARKET" else 0                   # days are counted from the fill day = 0 (market: 1)
     r.update(filled=True, fill_day=fill)
-    end = start + H - 1
     seg = slice(start, min(end + 1, n))
     if n > start:
         r["mfe_R"], r["mae_R"] = (h[seg].max() - ep) / risk, (l[seg].min() - ep) / risk
@@ -537,29 +581,28 @@ def replay(p, fut, W, H, cost_pct, mode, trail_atr=2.0):
         if phase == 1:
             if l[t] <= S:
                 booked = min(o[t], S) - ep
-                r.update(hit_sl=True, exit_reason="sl", days_held=t - start + 1)
+                r.update(hit_sl=True, exit_reason="sl", days_held=t - start + day1)
                 break
             if h[t] >= T1:
-                r.update(hit_t1=True, days_to_t1=t - start + 1)
+                r.update(hit_t1=True, days_to_t1=t - start + day1)
                 booked = f1 * (T1 - ep)
                 if f1 >= 1:
-                    r.update(exit_reason="t1", days_held=t - start + 1)
+                    r.update(exit_reason="t1", days_held=t - start + day1)
                     break
                 if h[t] >= T2:
                     booked += (1 - f1) * (T2 - ep)
-                    r.update(hit_t2=True, exit_reason="t2", days_held=t - start + 1)
+                    r.update(hit_t2=True, exit_reason="t2", days_held=t - start + day1)
                     break
                 phase, hi_since = 2, h[t]
-                continue
         else:
             stop = E if mode == "breakeven" else T1 if mode == "t1" else max(E, hi_since - trail_atr * atr)
             if l[t] <= stop:
                 booked += (1 - f1) * (min(o[t], stop) - ep)
-                r.update(exit_reason=f"{mode}_stop", days_held=t - start + 1)
+                r.update(exit_reason=f"{mode}_stop", days_held=t - start + day1)
                 break
             if h[t] >= T2:
                 booked += (1 - f1) * (T2 - ep)
-                r.update(hit_t2=True, exit_reason="t2", days_held=t - start + 1)
+                r.update(hit_t2=True, exit_reason="t2", days_held=t - start + day1)
                 break
             hi_since = max(hi_since, h[t])
         if t == end:
