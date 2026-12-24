@@ -1,0 +1,81 @@
+# All settings. API keys do NOT go here: use the KITE_API_KEY and KITE_API_SECRET
+# environment variables.
+
+[data]
+bhavcopy_dir = ""        # e.g. 'D:\bhavcopy' (single quotes). Subfolders and .zip files are read too.
+data_dir = "data"        # shortlist, candles and results; ignored by git
+years = 3                # history to test, ending at end_month
+end_month = "2026-11"    # keep this fixed: moving it would expose the held-back months
+
+[shortlist]
+size = 15                # stocks per month
+lookback_months = 3      # uses only months BEFORE the one being traded
+min_days_per_month = 15  # skip a month if the bhavcopy has bigger gaps than this
+min_price = 100
+max_price = 5000
+min_range_pct = 1.5      # median daily high-low range, % of close
+
+[risk]
+capital = 50000
+risk_per_trade = 500     # includes estimated charges and slippage
+max_daily_loss = 1250
+max_trades_per_day = 2
+max_position_value = 100000
+
+[session]                # IST
+entry_start = "09:15"
+entry_end = "10:45"
+flat_time = "15:10"
+
+[strategy]
+# From the original strategy
+fib_top = 0.705
+fib_bottom = 0.886
+min_rr = 1.5
+value_area = 0.70
+extreme_frac = 0.3333    # the part of the candle that counts as "the low"
+extreme_vol_share = 0.40 # share of candle volume traded there
+retest_bars = 2          # 5-minute candles allowed for the second push
+# "discount" = longs only below value, shorts only above (as in the original bot)
+# "outside"  = the zone may be on either side of the value area
+zone_location = "discount"
+# Rescaled from MNQ to each stock. These are assumptions, not known-good values.
+history_days = 10        # days used for normal range and volume
+min_leg_range = 0.25     # smallest leg, as a fraction of the average daily range
+min_volume_ratio = 1.2   # candle volume vs the median for the same time of day
+min_pullback_range = 0.02
+buffer_range = 0.01      # stop and target buffer
+
+[costs]                  # Zerodha NSE intraday equity, checked 23 Dec 2026, applied to all years
+brokerage_pct = 0.03
+brokerage_max = 20
+stt_sell_pct = 0.025
+transaction_pct = 0.00307
+sebi_pct = 0.0001
+stamp_buy_pct = 0.003
+gst_pct = 18
+slippage_pct = 0.03      # per side, on entries, stops and timed exits
+subscription_per_month = 500
+vm_per_month = 500       # rough GCP cost with a static IP; use 0 if you run it on your own PC
+
+[daily]                  # paper trading day, IST
+login_reminders = ["08:45", "09:00"]
+login_deadline = "09:10"
+poll_seconds = 1         # Kite allows one quote request per second
+data_loss_seconds = 60   # stop new trades for the day after this long without prices
+
+[orderflow]              # estimated from recorded prices; does not affect trades yet
+extreme_delta = -0.10    # from the MNQ bot: net selling needed at the candle's low
+imbalance_ratio = 4.0    # from the video: 400%
+min_imbalances = 2       # from the MNQ bot
+# Rescaled from MNQ to stocks. These are assumptions, not known-good values.
+row_pct = 0.02           # height of one price row, % of the price
+imbalance_min_share = 0.005  # ignore imbalances smaller than this share of the candle's volume
+
+[recorder]               # live price recording, IST
+stop_time = "15:30"
+alert_seconds = 60       # tell you after this long without prices
+
+[validation]
+holdout_months = 6
+min_trades = 100

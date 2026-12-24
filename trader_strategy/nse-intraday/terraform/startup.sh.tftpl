@@ -1,0 +1,152 @@
+#!/bin/bash
+# Installs the program and starts today's run. Runs as root on every boot.
+set -euo pipefail
+
+# Outside the weekday schedule, never stay on (and billed) for more than 2 hours.
+# A running backtest cancels this and switches the VM off itself.
+day=$(TZ=Asia/Kolkata date +%u)
+hour=$(TZ=Asia/Kolkata date +%-H)
+if [ "${daily}" != "true" ] || [ "$day" -gt 5 ] || [ "$hour" -lt 8 ] || [ "$hour" -ge 16 ]; then
+  shutdown -h +120
+fi
+
+if ! python3 -c "import openpyxl, websocket" 2>/dev/null; then
+  apt-get update -q
+  DEBIAN_FRONTEND=noninteractive apt-get install -yq python3-openpyxl python3-websocket
+fi
+
+id nse >/dev/null 2>&1 || useradd --system --home-dir /var/lib/nse --shell /usr/sbin/nologin nse
+install -d -o nse -g nse -m 700 /var/lib/nse
+
+cat > /etc/nse.env <<'EOF'
+GCP_PROJECT=${project}
+GCS_BUCKET=${bucket}
+TELEGRAM_CHAT_ID=${chat_id}
+TRADING_MODE=${mode}
+PAPER_TRADING=${paper}
+RECORD_TICKS=${record}
+BHAVCOPY_BUCKET=${source}
+BHAVCOPY_PREFIX=${prefix}
+NSE_DATA_DIR=/var/lib/nse
+EOF
+
+# Download the code with the VM's own identity.
+rm -rf /opt/nse.new
+python3 - <<'EOF'
+import io, json, urllib.parse, urllib.request, zipfile
+req = urllib.request.Request(
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+    headers={"Metadata-Flavor": "Google"})
+token = json.load(urllib.request.urlopen(req, timeout=10))["access_token"]
+url = "https://storage.googleapis.com/storage/v1/b/${bucket}/o/" + urllib.parse.quote("${app}", safe="") + "?alt=media"
+req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(req, timeout=60).read())).extractall("/opt/nse.new")
+EOF
+chmod -R a+rX /opt/nse.new
+rm -rf /opt/nse
+mv /opt/nse.new /opt/nse
+
+# Commands for you: sudo nse-login, sudo nse-stop, sudo nse-backtest
+for name in login stop; do
+  if [ "$name" = login ]; then args="login.py"; else args="trade.py --stop"; fi
+  cat > "/usr/local/bin/nse-$name" <<EOF
+#!/bin/bash
+set -a
+. /etc/nse.env
+set +a
+cd /opt/nse
+exec runuser -u nse -- python3 $args
+EOF
+  chmod 755 "/usr/local/bin/nse-$name"
+done
+
+cat > /usr/local/bin/nse-backtest <<'EOF'
+#!/bin/bash
+# Options: --no-login (saved candles only), --final (one-time final test)
+set -euo pipefail
+if systemctl is-active --quiet 'nse-backtest@*'; then
+  echo "A backtest is already running."
+  exit 1
+fi
+set -a
+. /etc/nse.env
+set +a
+cd /opt/nse
+runuser -u nse -- python3 backtest_job.py --check "$@"
+mode=normal
+for arg in "$@"; do
+  if [ "$arg" = "--final" ]; then mode=final; fi
+done
+shutdown -c || true
+systemctl start --no-block "nse-backtest@$mode"
+echo "Started. You can close this window: the report comes by Telegram, then the VM switches off."
+EOF
+chmod 755 /usr/local/bin/nse-backtest
+
+cat > /etc/systemd/system/nse-backtest@.service <<'EOF'
+[Unit]
+Description=NSE backtest (%i)
+
+[Service]
+User=nse
+WorkingDirectory=/opt/nse
+EnvironmentFile=/etc/nse.env
+ExecStart=/usr/bin/python3 backtest_job.py --mode %i
+ExecStopPost=+/sbin/shutdown -h now
+RuntimeMaxSec=3600
+TimeoutStopSec=180
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nse
+PrivateTmp=true
+EOF
+
+cat > /etc/systemd/system/nse-trader.service <<'EOF'
+[Unit]
+Description=NSE paper trading
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=3600
+StartLimitBurst=10
+
+[Service]
+User=nse
+WorkingDirectory=/opt/nse
+EnvironmentFile=/etc/nse.env
+ExecStart=/usr/bin/python3 trade.py
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nse
+PrivateTmp=true
+EOF
+
+cat > /etc/systemd/system/nse-recorder.service <<'EOF'
+[Unit]
+Description=NSE price recorder
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=3600
+StartLimitBurst=30
+
+[Service]
+User=nse
+WorkingDirectory=/opt/nse
+EnvironmentFile=/etc/nse.env
+ExecStart=/usr/bin/python3 recorder.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nse
+PrivateTmp=true
+EOF
+
+systemctl daemon-reload
+if [ "${paper}" = "true" ]; then
+  systemctl start --no-block nse-trader
+fi
+if [ "${record}" = "true" ]; then
+  systemctl start --no-block nse-recorder
+fi

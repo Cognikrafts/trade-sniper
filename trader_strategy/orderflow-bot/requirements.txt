@@ -1,0 +1,3 @@
+# Only needed for live mode
+ib_async
+tzdata; sys_platform == 'win32'

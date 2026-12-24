@@ -1,0 +1,26 @@
+# Copy this file to terraform.tfvars and fill it in.
+# Never put API keys or the Telegram bot token here.
+
+project_id       = "your-personal-project-id"
+bucket_name      = "your-unique-ledger-bucket"
+admin_email      = "you@gmail.com"
+bhavcopy_bucket  = "your-existing-bhavcopy-bucket"
+bhavcopy_prefix  = ""       # folder in that bucket, such as "bhavcopy/"
+telegram_chat_id = "123456789"
+
+# Records live prices on weekdays, for later order-flow tests. Places no trades.
+# Needs your Kite login every trading morning.
+enable_recording = false
+
+# Leave false until the final backtest passes.
+enable_paper_trading = false
+
+# Optional: these are the defaults.
+# region           = "asia-south1"
+# zone             = "asia-south1-a"
+# machine_type     = "e2-micro"
+# disk_size_gb     = 10
+# start_schedule   = "15 8 * * 1-5"
+# stop_schedule    = "45 15 * * 1-5"
+# enable_static_ip = false
+# trading_mode     = "paper"
