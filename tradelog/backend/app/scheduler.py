@@ -5,6 +5,8 @@
   calls_deadline  PAPER_CALLS_DEADLINE (08:55): warn if the watchlist isn't loaded yet
   external_inbox  08:50 and every 5 min 09:00-15:25: external-calls CSVs in the bucket
   paper_tick      every minute 09:15-15:29: the paper executor
+  ipo_watch       every 5 min 14:00-15:55: IPOs that close today, once the 14:15 IPO refresh is in
+  ipo_results     every 15 min 08:00-15:45: listing prices for the IPO tab
   paper_day_end   15:40: sync paper fills, close the day, ledger + outcomes
   eod             15:45: Kite sync, reports (weekly on Friday), then the day-done marker for the VM
   late            20:00: Kite safety sync
@@ -126,6 +128,42 @@ def external_inbox():
         db.close()
 
 
+def ipo_watch():
+    from . import ipo_alert
+    if os.path.exists(_marker("ipo_sent")):
+        return
+    try:
+        data, now = ipo_alert.load(), now_ist()
+        msg = ipo_alert.due_message(data, now)
+        if not msg:
+            return
+        _ipo_save(data, now, sent=False)
+        if telegram_bot.send(msg):
+            _touch("ipo_sent")
+            _ipo_save(data, now, sent=True)
+    except Exception as e:
+        log.warning("ipo_watch failed: %s", e)
+
+
+def _ipo_save(data, now, sent):
+    """Keep the message in the IPO tab. A database problem must not stop the message: applications close today."""
+    from . import ipo_alert, ipo_tracker
+    try:
+        with SessionLocal() as db:
+            ipo_tracker.save(db, ipo_alert.closing_today(data, now), ipo_alert.is_final(data, now), now, sent)
+    except Exception as e:
+        log.error("IPO recommendations not saved (sent=%s): %s", sent, e)
+
+
+def ipo_results():
+    from . import ipo_tracker
+    try:
+        with SessionLocal() as db:
+            ipo_tracker.update_results(db, now_ist())
+    except Exception as e:
+        log.warning("ipo_results failed: %s", e)
+
+
 def paper_tick():
     from .paper import Executor
     if not openalgo_client.enabled():
@@ -215,6 +253,9 @@ def start():
         add(paper_tick, CronTrigger(day_of_week=wd, hour="9-15", minute="*"), id="paper_tick",
             max_instances=1, coalesce=True)
         add(paper_day_end, CronTrigger(day_of_week=wd, hour=15, minute=40), id="paper_day_end")
+    if settings.watchlist_dir:
+        add(ipo_watch, CronTrigger(day_of_week=wd, hour="14-15", minute="*/5"), id="ipo_watch")
+        add(ipo_results, CronTrigger(day_of_week=wd, hour="8-15", minute="*/15"), id="ipo_results")
     _sched.start()
 
 

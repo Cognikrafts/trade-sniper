@@ -277,6 +277,8 @@ $t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thurs
 $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskName "trade-sniper NSE pages" -Action $a -Trigger $t -Settings $s
 ```
+The same script also runs the IPO step and uploads its site data, in case those sites refuse the VM as well.
+
 Logs: `watchlist_pipeline\data\market_data\logs\pc_upload\`. The VM's pipeline log says which lists came
 from NSE and which from the bhavcopy (`build_universe ... list sources`).
 
@@ -427,6 +429,7 @@ Do nothing; check Telegram against this timeline:
 | by 09:00 | **"Today's paper calls"**: symbols, company names, levels, qty. If the plan isn't ready by 08:55, a "not ready" note, then the calls when it is | `/calls` |
 | 09:05 | **✅ READY for 09:15** or **⚠️ NOT ready: …** (pipeline, calls sent, both logins, Analyzer, PAPER_ONLY, containers) | 09:25 monitor: **🚨 no pre-market report** |
 | 09:15–15:35 | Quiet unless something breaks: the watchdog checks every 5 min and sends each problem once, then **✅ … again** when it clears: containers down, tradelog not answering, **executor not ticking** (positions unwatched), OpenAlgo logged out, **Analyzer OFF**, disk > 85%. Look in with `/positions` or the tradelog **Paper** page | |
+| 14:15–14:50, only when an IPO closes today | **🏷 IPO: last day to apply** with the verdict and its figures | `sudo journalctl -u stack-ipo -n 50` |
 | 15:45 | Daily report (real trades) + paper report + `ledger_2026-12-14.csv` attached | `/ledger` |
 | ~15:50–16:50 | **🌙 Day-end**: ledger, outcomes, tradelog DB and OpenAlgo DB copied to the bucket (✅/❌ each), then **🔴 VM stopping** (reason: day-end) | a **⚠️ VM stopping** at 17:30 = fallback stop (day-end hung) |
 | 18:00 | Monitor: **✅ Day closed**: VM stopped at hh:mm, ledger ✅, backup ✅ | **🚨 VM still RUNNING** with the stop command |

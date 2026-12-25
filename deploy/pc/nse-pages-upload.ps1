@@ -8,6 +8,9 @@
 # The VM's 07:00 run is for the previous trading day and pulls market_data/<day>/ from the bucket, and its
 # scraper skips every page whose files are already there.
 #
+# The IPO step runs here too: if the IPO sites also refuse the VM, it works from last evening's GMP and company
+# details instead of having none.
+#
 # Run by hand:   powershell -ExecutionPolicy Bypass -File deploy\pc\nse-pages-upload.ps1
 # Schedule it:   see deploy\GET_STARTED.md ("NSE pages from your PC")
 param(
@@ -41,6 +44,14 @@ if (-not $Day) {
   }
 }
 if (-not $Day) { Write-Log "could not work out the trading day (holiday files in $md\reference\holidays?)"; exit 1 }
+& $py run_pipeline.py --local --only ipo --date $Day --skip-bootstrap --force 2>&1 | ForEach-Object { "$_" } | Add-Content $log
+# Only the site data. snapshots, seen and state (bot-check waiting time) belong to the machine that wrote them.
+$ipo = @("latest", "history", "details", "subscription", "nse") | ForEach-Object { Join-Path $md "ipo\$_.json" } | Where-Object { Test-Path $_ }
+if ($ipo) {
+  & $py tools/gcs_upload.py @ipo --to "ipo/" --bucket $Bucket 2>&1 | ForEach-Object { "$_" } | Add-Content $log
+  if ($LASTEXITCODE -ne 0) { Write-Log "IPO data upload FAILED (continuing with the NSE pages)" } else { Write-Log "IPO data uploaded" }
+}
+
 Write-Log "NSE pages for $Day -> gs://$Bucket/market_data/$Day/"
 
 & $py run_pipeline.py --local --only nse_scraper --date $Day --skip-bootstrap --force 2>&1 | ForEach-Object { "$_" } | Add-Content $log
@@ -60,4 +71,4 @@ try {
   if (Test-Path $aside) { Move-Item $aside $run -Force }
 }
 if ($rc -ne 0) { Write-Log "upload FAILED (exit $rc; gcloud auth application-default login?)"; exit 1 }
-Write-Log ((Get-Content $log | Select-String "^Uploaded" | Select-Object -Last 1).Line + "; the VM's next run uses them")
+Write-Log ((Get-Content $log | Select-String "^Uploaded.*/$Day/" | Select-Object -Last 1).Line + "; the VM's next run uses them")

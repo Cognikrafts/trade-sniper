@@ -282,7 +282,7 @@ if tailscale status >/dev/null 2>&1; then
 fi
 
 # ---- 7. timers (times come from Terraform) ----------------------------------------------
-for u in stack-pipeline stack-day-end stack-ready stack-watchdog; do
+for u in stack-pipeline stack-day-end stack-ready stack-watchdog stack-ipo; do
   cp $VM/systemd/$u.service $VM/systemd/$u.timer /etc/systemd/system/
   mkdir -p /etc/systemd/system/$u.timer.d
 done
@@ -303,7 +303,7 @@ OnCalendar=
 OnCalendar=Mon..Fri *-*-* ${ready_check_time}:00 ${timezone}
 EOF
 systemctl daemon-reload
-systemctl enable --now stack-pipeline.timer stack-day-end.timer stack-ready.timer stack-watchdog.timer
+systemctl enable --now stack-pipeline.timer stack-day-end.timer stack-ready.timer stack-watchdog.timer stack-ipo.timer
 systemctl enable stack-agent.service
 systemctl restart stack-agent.service
 

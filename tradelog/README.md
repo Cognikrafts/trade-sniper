@@ -262,6 +262,7 @@ and Trades pages have a *Real / Paper* switch, and the **Paper** page shows plan
 | when the plan is ready (by 09:00) | `<WATCHLIST_DIR>/<run date>/trade_plan.csv`: TAKE / TAKE_REDUCED rows become paper plans automatically, with no approval. Telegram sends **Today's paper calls**: symbol, company name, levels, qty, P(T1). If it isn't ready by 08:55 you get a warning instead. |
 | 09:15–15:29 | The executor checks LTP every minute. **Entry:** MARKET (up to max_buy, one session), LIMIT (LTP ≤ entry), or BUY-STOP (entry ≤ LTP ≤ cap); limit and stop entries stay valid for `PAPER_ENTRY_WINDOW` sessions. **Exits:** SL sells all; T1 sells `qty_t1`; T2 sells the rest; a time exit after `PAPER_MAX_HOLD` sessions. After T1, the stop moves from the next session by the plan's rule: `breakeven` (entry), `t1` (T1) or `trail` (high − 2×ATR, never below entry). The other two rules are replayed on the same prices as "shadows", so you can compare them. Every order is a MARKET CNC order and first checks that OpenAlgo is in Analyzer mode. |
 | 15:40 | Paper fills are synced from OpenAlgo's tradebook, the day is closed, and the **ledger** is written. |
+| 14:15–14:50 | Only when an IPO closes today: verdict (APPLY / CONSIDER / SKIP) with GMP, QIB, NII, retail and fundamentals, from the pipeline's IPO step. |
 | 15:45 | Real-trade report, then the paper report with `ledger.csv` attached (Friday: weekly paper summary by strategy, by market regime, and watchlist vs external). |
 
 **Ledger** (`LEDGER_DIR/<date>/`)
@@ -278,6 +279,19 @@ and Trades pages have a *Real / Paper* switch, and the **Paper** page shows plan
 - **Rules:** nothing is traded before you approve. A file not approved within `valid_days` sessions expires. Approved calls trade as strategy `EXT-<source>`, next to the watchlist's `WL-<list>-<rule>`.
 
 **Bot commands:** `/calls`, `/positions`, `/ledger`, `/paperweek`, `/external`, `/approve N`, `/reject N`.
+
+## IPO tab
+
+Every IPO in the last-day Telegram message is saved in the `ipo_recommendations` table: verdict, date, GMP, QIB, NII,
+retail and fundamentals as they were when it was sent. That part never changes afterwards. SKIPs are saved too, so you can
+see whether the rule misses good IPOs.
+
+The listing price, gain and first-day close are filled in from the pipeline's `ipo/listings.json`: from InvestorGain on
+listing day, then from the exchange's bhavcopy the next trading morning. A row is marked *check* when the two differ by
+more than 1%, and *not found* when no listing turns up a week after the due date (for example a withdrawn IPO).
+
+The tab compares each verdict with the same rule on past listings. ₹ gain assumes you were allotted the smallest
+application. If an IPO's closing date is extended and it is sent twice, the first recommendation is the one that counts.
 
 ## Running it on a cloud VM
 

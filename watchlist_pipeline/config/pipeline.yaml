@@ -39,6 +39,7 @@ storage:
       - {path: "raw/newsapi/"}                        # news cache + usage counter
       - {path: "market_context/"}                     # FII/DII + regime history (macro_regime)
       - {path: "trade_model/"}                        # trade-plan journal, outcomes, backtest, calibration
+      - {path: "ipo/"}                              # IPO step: past listings, company details, last good GMP
       - {path: "logs/"}                               # step logs are appended to, so bring the old ones back
       - {path: "bhavcopy/nse/", keep_days: 1100}      # history_metrics uses ~3 years (downloaded once; the VM disk keeps it)
       - {path: "bhavcopy/bse/", keep_days: 120}       # merge_bhavcopy uses only today's BSE file
@@ -200,3 +201,10 @@ steps:
     args: ["--date", "{date}", "--config", "{config:trade_plan}", "--technical-config", "{config:technical}"]
     required: false                      # the shortlist is complete without it
     expect: ["{date}/trade_plan.csv", "{date}/trade_plan.md"]
+
+  # --- IPOs open today (not {date}): GMP + QIB verdict, fundamentals. Also run alone at 14:15 on the VM (stack-ipo.timer) ---
+  - name: ipo
+    script: ipo_recommend.py
+    args: []
+    required: false                      # exit 2 = a site was unavailable and older data was used
+    expect: ["ipo/recommendation.json"]

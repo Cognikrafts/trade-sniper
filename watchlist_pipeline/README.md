@@ -29,6 +29,7 @@ The order and arguments are in `config/pipeline.yaml` → `steps:`. They match t
 | 11 | macro_regime | `macro_regime.py --date D` (market regime M, optional) |
 | 12 | stage1_equation | `stage1_equation.py --date D` (Top 15 + Fresh list) |
 | 13 | trade_plan | `trade_plan.py --date D` (Entry / SL / T1 / T2 + global verdict for Top 15 + Fresh, learning loop; optional) |
+| 14 | ipo | `ipo_recommend.py` (IPOs open today: GMP + QIB verdict; optional, see the end of this file) |
 
 `required: true` steps stop the run if they fail. `nse_scraper`, `global_indices`, `fundamentals_extras`, `news` and `macro_regime` are optional:
 the run continues without them. Each run writes `market_data/<date>/pipeline_run.json` (status and time of every
@@ -315,3 +316,42 @@ tradelog paper-trades the TAKE / TAKE_REDUCED rows in OpenAlgo's sandbox. Each d
 
 `tools/trading_day.py --market-data DIR [--date D] [--previous]` (stdlib only) is the VM's holiday gate:
 exit 0 means a trading day. With `--previous` it prints the trading day before D, which the 07:00 pipeline run uses.
+
+## IPO step (`steps/ipo_recommend.py`)
+
+The last step. It works on the IPOs that are open or upcoming **today**, not on the run date, and writes
+`market_data/ipo/<today>/ipo_recommendation.md` and `market_data/ipo/recommendation.json`. On the VM it runs again at
+14:15 (`stack-ipo.timer`), and tradelog then sends a Telegram message for the IPOs that close that day.
+
+Run it alone: `python run_pipeline.py --local --only ipo --skip-bootstrap --force`
+
+It also writes `market_data/ipo/listings.json` (listing price and first-day close), which fills tradelog's IPO tab.
+
+**The verdict** is about the listing day only.
+
+| GMP % of issue price | QIB strong | QIB moderate | QIB weak | QIB not final yet |
+|---|---|---|---|---|
+| 20% or more, mainboard | APPLY | CONSIDER | CONSIDER | APPLY |
+| 20% or more, SME | APPLY | – | APPLY | APPLY |
+| 10–20% | APPLY | CONSIDER | CONSIDER | CONSIDER |
+| under 10% | SKIP | SKIP | SKIP | SKIP |
+| missing, or older than 36 h | APPLY | CONSIDER | SKIP | WAIT |
+
+QIB is strong from 20x (mainboard) or 100x (SME) and moderate from 5x (mainboard only). A strong figure counts at once,
+a low one only from 14:00 on the closing day, because QIBs bid late. The bands come from 343 listings of 2026 and held in
+both halves of the year, but they were chosen on the data they are judged on. The report recomputes the hit rates.
+
+**Shown, not part of the verdict:** NII and retail subscription, issue size, OFS, anchor, promoter holding, and a
+fundamentals grade from the last full year: ROE and ROCE of 15% or more, debt/equity of 1 or less, revenue and profit
+growth of 10% or more. These limits are conventional, not tested against listing gains.
+
+**Sources.** InvestorGain (GMP), IPOJi (subscription), Chittorgarh (fundamentals), NSE (calendar). Since SEBI's advisory
+of 23 Nov 2026 InvestorGain displays only a fire rating, but its page data still has the GMP %. If that goes, the rating
+is used; if both go, QIB alone decides.
+
+**When a site refuses us**
+* A bot check is never worked around. The site is left alone for 6 hours and the last good data is used and labelled.
+* GMP older than 36 hours is ignored, and running subscription figures are never reused from an earlier run.
+* NSE refuses cloud addresses, and the others may too. `deploy/pc/nse-pages-upload.ps1` uploads the PC's copy of the IPO
+  data every evening, so the VM has GMP and fundamentals to fall back on. QIB on the last day must come from IPOJi live.
+* Exit code 2 = a site was unavailable (the pipeline logs it as an optional-step failure and continues).

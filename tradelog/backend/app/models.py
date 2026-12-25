@@ -291,3 +291,44 @@ class PaperEvent(Base):
     ltp: Mapped[float | None] = mapped_column(Float)
     order_id: Mapped[str | None] = mapped_column(String(48))
     message: Mapped[str | None] = mapped_column(Text)
+
+
+class IpoRecommendation(Base):
+    """One IPO sent in the last-day Telegram message. Everything above the result is frozen when it is sent."""
+    __tablename__ = "ipo_recommendations"
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)      # IG:<InvestorGain id> | <name>:<close date>
+    source_id: Mapped[int | None] = mapped_column(Integer)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)  # empty = not sent yet
+    verdict: Mapped[str] = mapped_column(String(12))                    # APPLY / CONSIDER / WAIT / SKIP
+    final_figures: Mapped[bool] = mapped_column(Boolean)                # False = older figures, no 14:15 refresh
+    notes: Mapped[Any] = mapped_column(JSON, nullable=True)
+
+    name: Mapped[str] = mapped_column(String(160))
+    type: Mapped[str | None] = mapped_column(String(8))                 # IPO (mainboard) / SME
+    issue_price: Mapped[float | None] = mapped_column(Float)
+    lot: Mapped[float | None] = mapped_column(Float)
+    min_shares: Mapped[int | None] = mapped_column(Integer)             # smallest application
+    open_date: Mapped[date | None] = mapped_column(Date)
+    close_date: Mapped[date] = mapped_column(Date)
+
+    gmp_pct: Mapped[float | None] = mapped_column(Float)
+    gmp_rs: Mapped[float | None] = mapped_column(Float)
+    qib: Mapped[float | None] = mapped_column(Float)
+    nii: Mapped[float | None] = mapped_column(Float)
+    retail: Mapped[float | None] = mapped_column(Float)
+    total_sub: Mapped[float | None] = mapped_column(Float)
+    qib_signal: Mapped[str | None] = mapped_column(String(12))          # strong / moderate / weak
+    quality: Mapped[str | None] = mapped_column(String(16))
+    quality_passed: Mapped[int | None] = mapped_column(Integer)
+    quality_known: Mapped[int | None] = mapped_column(Integer)
+    details: Mapped[dict | None] = mapped_column(JSON)                  # ROE, ROCE, D/E, profit, P/E, OFS, anchor ...
+
+    # result, filled in after listing
+    listing_date: Mapped[date | None] = mapped_column(Date)             # expected date until it lists
+    symbol: Mapped[str | None] = mapped_column(String(32))
+    exchange: Mapped[str | None] = mapped_column(String(8))
+    listing_price: Mapped[float | None] = mapped_column(Float)
+    listing_gain_pct: Mapped[float | None] = mapped_column(Float)
+    day_close: Mapped[float | None] = mapped_column(Float)
+    result_source: Mapped[str | None] = mapped_column(String(24))
+    result_check: Mapped[str | None] = mapped_column(String(160))       # set when two sources disagree

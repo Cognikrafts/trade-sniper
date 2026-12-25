@@ -1,0 +1,9 @@
+[Unit]
+Description=Afternoon IPO refresh (tradelog falls back to the morning figures at 14:45)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 14:15:00 Asia/Kolkata
+Persistent=false
+
+[Install]
+WantedBy=timers.target

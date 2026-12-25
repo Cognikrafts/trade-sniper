@@ -1,0 +1,9 @@
+[Unit]
+Description=IPO refresh for the last-day Telegram message (QIB bids arrive late)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/stack/vm/scripts/run-ipo.sh
+TimeoutStartSec=20min
