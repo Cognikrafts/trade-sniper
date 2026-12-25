@@ -17,6 +17,7 @@ boot   mount /srv/data, deploy the code release (releases/current, published fro
 07:00  stack-pipeline.timer: pipeline for the PREVIOUS trading day (GCS mode)
          success -> state/plan_ready_<date>     failure -> Telegram alert
 08:30  Telegram login links (tradelog + OpenAlgo), paper calls, executor 09:15-15:30
+14:15  stack-ipo.timer: IPO step again (late QIB bids) -> tradelog messages the IPOs that close today
 15:40  tradelog writes the ledger and state/day_done_<date>
 15:50  stack-day-end.timer: wait for day_done (up to 60 min) -> DB backup
          -> ledger to gs://<data>/ledger/<date>/ -> paper_outcomes.csv to gs://<data>/market_data/trade_model/
@@ -178,6 +179,7 @@ can't (not started, silent, not stopped), plus a one-line "Day closed" each trad
 | 08:30–09:10 | login reminders, "Today's paper calls", "not ready by 08:55" | tradelog |
 | 09:05 | ✅ **READY for 09:15** or ⚠️ **NOT ready: …** (pipeline, calls sent, both logins, Analyzer, PAPER_ONLY, containers) | `ready-check.sh` (`ready_check_time`) |
 | 09:15–15:35, every 5 min | only on change: containers down/unhealthy, tradelog not answering, executor not ticking for `watchdog_stale_seconds`, OpenAlgo logged out, Analyzer OFF, disk > 85 %, memory > 95 %; then "✅ … again" | `watchdog.sh` |
+| 14:15–14:50, only when an IPO closes today | 🏷 **IPO: last day to apply**: verdict, GMP, QIB/NII/retail, fundamentals (14:45 with the morning figures if the refresh failed) | tradelog |
 | 15:45 | daily + paper reports, ledger CSV | tradelog |
 | ~15:50 + wait | 🌙 **Day-end**: ledger / outcomes / tradelog DB / OpenAlgo DB → bucket (✅/❌ each), disk % | `day-end.sh` |
 | every stop | 🔴 **VM stopping** (day-end, holiday) or ⚠️ (17:30 fallback stop, manual stop or GCP maintenance) | `vm-stopping.sh` (GCE shutdown script) |
