@@ -80,6 +80,7 @@ class Vm(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         cfg = settings.load()
+        cfg.strategy.leg_start = "today"        # the invented days hold a whole move
         cfg.data.data_dir = Path(tmp.name)
         cfg.data.years, cfg.data.end_month, cfg.validation.holdout_months = 1, "2025-12", 3
         return cfg

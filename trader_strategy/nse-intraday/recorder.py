@@ -12,6 +12,7 @@ import io
 import json
 import os
 import signal
+import ssl
 import struct
 import time
 import traceback
@@ -20,6 +21,7 @@ from collections import Counter
 
 import cloud
 import login
+import net
 import settings
 import shortlist
 import telegram
@@ -43,8 +45,13 @@ class Feed:
     def __init__(self, key, token, instruments, url=URL):
         import websocket                                      # only this class needs the package
         query = urllib.parse.urlencode({"api_key": key, "access_token": token})
-        try:
-            self.ws = websocket.create_connection(f"{url}?{query}", timeout=SILENCE,
+        place = urllib.parse.urlsplit(url)
+        secure = place.scheme == "wss"
+        try:                                                  # connect here, so IPv4 is tried first
+            sock = net.connect((place.hostname, place.port or 443), SILENCE)
+            if secure:
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=place.hostname)
+            self.ws = websocket.create_connection(f"{url}?{query}", timeout=SILENCE, socket=sock,
                                                   header=["X-Kite-Version: 3"])
             self.ws.send(json.dumps({"a": "subscribe", "v": instruments}))
             self.ws.send(json.dumps({"a": "mode", "v": ["full", instruments]}))

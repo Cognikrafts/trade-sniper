@@ -32,6 +32,7 @@ Don't edit the code in this file: the parser checks each file and stops if one h
 | `nse-intraday/requirements.txt` | Optional packages, for the Excel ledger and price recording. |
 | `nse-intraday/.gitignore` | Keeps data, Terraform state and your private values out of git. |
 | `nse-intraday/settings.py` | Loads config.toml and holds small shared helpers. |
+| `nse-intraday/net.py` | Internet connections that try IPv4 first, for networks where IPv6 hangs. |
 | `nse-intraday/strategy.py` | Trading rules: direction, pullback zone, rejection candle and second push. |
 | `nse-intraday/orderflow.py` | Order-flow rules estimated from recordings, and a check of each recorded day. Doesn't affect trades yet. |
 | `nse-intraday/engine.py` | Position size, charges, stops and trade handling. Shared by the backtest and paper trading. |
@@ -147,7 +148,7 @@ if __name__ == "__main__":
 
 Setup and usage guide. Start here.
 
-<!-- FILE: nse-intraday/GETTING_STARTED.md | SHA256: c117e827a7c4d239495b1b89c348eae97c090387c293aace5a4a63e85fa9952f -->
+<!-- FILE: nse-intraday/GETTING_STARTED.md | SHA256: f083e0d6737c2afd8fba068fc89ff9f53be3afed523989f88534f9e2302aff58 -->
 ``````markdown
 # Getting started
 
@@ -190,7 +191,7 @@ Subfolders are included.
 python shortlist.py
 ```
 
-This picks up to 15 stocks for each month, using only data from earlier months. The result is saved in `data\shortlist.csv`. Look into any warning about missing months before you continue.
+This picks up to 50 stocks for each month, using only data from earlier months. The result is saved in `data\shortlist.csv`. Look into any warning about missing months before you continue.
 
 ## 4. Download minute candles
 
@@ -397,7 +398,7 @@ The commands named below are shown by `terraform output`, run in the `terraform`
 2. Run `backtest_command`. Open the link it prints, log in to Kite and paste the `request_token`.
 3. Close the window if you like. The report and `trades.csv` arrive on Telegram and are saved in the bucket under `backtest/`. The VM then switches itself off.
 
-The first run downloads the candles, which takes at least 7 minutes. They are saved in the bucket, so later runs only fetch what is missing. Add `--no-login` to test only saved candles.
+The first run downloads the candles, which takes at least 13 minutes. They are saved in the bucket, so later runs only fetch what is missing. Add `--no-login` to test only saved candles.
 
 A run is stopped after 1 hour. If that happens, run it again: it continues with the candles it already has. If the VM is too slow, set `machine_type = "e2-small"`, then run `plan` and `apply`.
 
@@ -434,10 +435,11 @@ All of these are in `config.toml`.
 |---|---|---|
 | `years` | 3 | Years of history to test |
 | `end_month` | `2026-11` | Last month tested. Don't change it: a later month would expose the held-back months. |
-| `size` | 15 | Stocks picked per month |
+| `size` | 50 | Stocks picked per month |
 | `risk_per_trade` | 500 | Planned loss limit per trade, in Rs |
 | `max_daily_loss` | 1250 | Planned daily loss limit, in Rs |
 | `max_position_value` | 100000 | Largest position, in Rs. The default is twice the Rs 50,000 capital, so it needs intraday leverage. |
+| `leg_start` | `"previous"` | Lets the move begin in the previous session. `"today"` only counts moves that begin after 9:15, as in the first baseline. |
 | `zone_location` | `"discount"` | `"outside"` allows more setups, but moves further from the original bot |
 
 After changing `years` or anything under `[shortlist]`, repeat steps 3 to 5. For other settings, just run the backtest again.
@@ -479,19 +481,19 @@ This is for research and education, not financial advice.
 
 All settings: risk limits, strategy rules, costs, test period. Contains no keys.
 
-<!-- FILE: nse-intraday/config.toml | SHA256: 038217c92242b152aec0c4ced2033789b4e4c14aa62c516c82daf9de428a7563 -->
+<!-- FILE: nse-intraday/config.toml | SHA256: 153406748f918906a9000093a4dc958378c5c56776b33735562fe164b1126708 -->
 ``````toml
 # All settings. API keys do NOT go here: use the KITE_API_KEY and KITE_API_SECRET
 # environment variables.
 
 [data]
-bhavcopy_dir = ""        # e.g. 'D:\bhavcopy' (single quotes). Subfolders and .zip files are read too.
+bhavcopy_dir = '../../watchlist_pipeline/data/market_data/bhavcopy/nse'   # or any folder, e.g. 'D:\bhavcopy'. Subfolders and .zip files are read too.
 data_dir = "data"        # shortlist, candles and results; ignored by git
 years = 3                # history to test, ending at end_month
 end_month = "2026-11"    # keep this fixed: moving it would expose the held-back months
 
 [shortlist]
-size = 15                # stocks per month
+size = 50                # stocks per month (was 15: too few trades to judge the rules)
 lookback_months = 3      # uses only months BEFORE the one being traded
 min_days_per_month = 15  # skip a month if the bhavcopy has bigger gaps than this
 min_price = 100
@@ -522,6 +524,9 @@ retest_bars = 2          # 5-minute candles allowed for the second push
 # "discount" = longs only below value, shorts only above (as in the original bot)
 # "outside"  = the zone may be on either side of the value area
 zone_location = "discount"
+# "previous" = the move may begin in the previous session (the MNQ bot includes the overnight session)
+# "today"    = only moves that begin after 09:15 (the first baseline)
+leg_start = "previous"
 # Rescaled from MNQ to each stock. These are assumptions, not known-good values.
 history_days = 10        # days used for normal range and volume
 min_leg_range = 0.25     # smallest leg, as a fraction of the average daily range
@@ -595,7 +600,7 @@ terraform/build/
 
 Loads config.toml and holds small shared helpers.
 
-<!-- FILE: nse-intraday/settings.py | SHA256: 92f1d40ecf250a468c6a773a319bdbe382964daa29434271240ff3d7b68fa9a4 -->
+<!-- FILE: nse-intraday/settings.py | SHA256: 694a387569a7e90bfee7320b84fe906319a772be46784c5a90ccba120ae89308 -->
 ``````python
 """Loads config.toml and holds small helpers shared by the scripts."""
 import csv
@@ -627,6 +632,8 @@ def load(path=HERE / "config.toml"):
         setattr(cfg.session, name, minutes(getattr(cfg.session, name)))
     if cfg.strategy.zone_location not in ("discount", "outside"):
         raise SystemExit('zone_location must be "discount" or "outside"')
+    if cfg.strategy.leg_start not in ("previous", "today"):
+        raise SystemExit('leg_start must be "previous" or "today"')
     return cfg
 
 
@@ -668,11 +675,59 @@ def candle_file(cfg, symbol, month):
     return cfg.data.data_dir / "minute" / symbol / f"{month}.csv"
 ``````
 
+## nse-intraday/net.py
+
+Internet connections that try IPv4 first, for networks where IPv6 hangs.
+
+<!-- FILE: nse-intraday/net.py | SHA256: 0a2a03ec8e5c6a4f8735a0ed619fb9038d85fa5e8f9291a9f652822bd157252d -->
+``````python
+"""Internet connections that try IPv4 before IPv6.
+
+On some networks IPv6 addresses never answer. Python tries them first and waits about
+20 seconds for each, on every request. IPv6 is still used if IPv4 fails.
+"""
+import http.client
+import socket
+import urllib.request
+
+
+def connect(address, timeout=30, source_address=None):
+    """Like socket.create_connection, with IPv4 addresses first."""
+    found = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+    error = None
+    for family, kind, proto, _, where in sorted(found, key=lambda x: x[0] != socket.AF_INET):
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(where)
+            return sock
+        except OSError as e:
+            sock.close()
+            error = error or e                                # the IPv4 problem is the useful one
+    raise error or OSError("no address found")
+
+
+class _Connection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = connect
+
+
+class _Handler(urllib.request.HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(_Connection, request, context=self._context)
+
+
+urlopen = urllib.request.build_opener(_Handler).open
+``````
+
 ## nse-intraday/strategy.py
 
 Trading rules: direction, pullback zone, rejection candle and second push.
 
-<!-- FILE: nse-intraday/strategy.py | SHA256: 611b5b1c8c16dcb0e75d3695332428dbce805bb771ad7b4899af318ebf40dd6e -->
+<!-- FILE: nse-intraday/strategy.py | SHA256: 3c1de5f4e0d5e54f61f350231a6791fdd4427f944a2f1e5bd51c6c8c94c3fe3a -->
 ``````python
 """Trading rules, adapted from orderflow_bot.py to one-minute candles.
 
@@ -687,7 +742,8 @@ from statistics import mean, median
 Candle = namedtuple("Candle", "m o h l c v")          # m = minutes since midnight, IST
 Value = namedtuple("Value", "val poc vah")
 Signal = namedtuple("Signal", "side stop target")     # real prices
-Context = namedtuple("Context", "side value adr slot_volume")   # value is mirrored for shorts
+# value and before are mirrored for shorts. before = the previous session's candles, or empty
+Context = namedtuple("Context", "side value adr slot_volume before", defaults=[()])
 
 
 def mirror(c):
@@ -746,7 +802,10 @@ def make_context(days, s):
         for k, v in total.items():
             slots[k].append(v)
     adr = mean(max(c.h for c in d) - min(c.l for c in d) for d in days)
-    return Context(side, b, adr, {k: median(v) for k, v in slots.items()})
+    before = ()
+    if s.leg_start == "previous":                             # minutes before midnight are negative
+        before = tuple((c if side > 0 else mirror(c))._replace(m=c.m - 1440) for c in days[-1])
+    return Context(side, b, adr, {k: median(v) for k, v in slots.items()}, before)
 
 
 class Setup:
@@ -759,6 +818,15 @@ class Setup:
         self.dead = False
         self.five, self.bars = [], []
         self.reset()
+        for c in ctx.before:                                  # the move may begin in this session,
+            self._track(c)                                    # but a setup can only confirm today
+            if self.five and self.five[0].m // 5 != c.m // 5:
+                self.bars.append(merge(self.five))
+                self.five = []
+            self.five.append(c)
+        if self.five:
+            self.bars.append(merge(self.five))
+            self.five = []
 
     def reset(self):
         self.absorb = self.retest = None
@@ -777,7 +845,7 @@ class Setup:
         return signal
 
     def _track(self, c):
-        """Day's leg, pullback zone and invalidation."""
+        """The leg (today's, or since the previous session), pullback zone and invalidation."""
         self.run_min = min(self.run_min, c.l)
         if c.h > self.hi:                                     # new extreme = new leg
             self.hi, self.lo, self.hi_m = c.h, self.run_min, c.m
@@ -794,6 +862,8 @@ class Setup:
             self.reset()
 
     def _in_zone(self, low):
+        if self.touch_m is None:                              # no pullback since the latest high
+            return False
         if self.dead or self.hi - self.lo < self.s.min_leg_range * self.ctx.adr:
             return False
         v = self.ctx.value
@@ -1300,7 +1370,7 @@ class DayEngine:
 
 Picks up to 15 liquid stocks per month from the bhavcopy files.
 
-<!-- FILE: nse-intraday/shortlist.py | SHA256: 7646e5a31d88109d029b487c94014e369fb9eebbf44ba189919fa679f55f6380 -->
+<!-- FILE: nse-intraday/shortlist.py | SHA256: cc675791bdfba19a3407e1ab5c41e5bc1b5a92e3a9463bb0982d2e4590bf41d9 -->
 ``````python
 """Step 1: pick liquid stocks for each month, using only earlier bhavcopy data.
 
@@ -1393,11 +1463,29 @@ def by_day(packed):
     return {packed[i]: tuple(packed[i + 1:i + 4]) for i in range(0, len(packed), 4)}
 
 
+def join_renamed(data, seen):
+    """Move days saved under an old symbol to the company's newest one, matched by ISIN.
+
+    seen = {symbol: (last day, ISIN)}. Kite only knows the newest symbol.
+    """
+    newest = {}
+    for symbol, (day, isin) in seen.items():
+        if isin and day > newest.get(isin, (0, ""))[0]:
+            newest[isin] = (day, symbol)
+    for old, (day, isin) in seen.items():
+        new = newest[isin][1] if isin else old
+        if new != old:
+            for symbols in data.values():
+                if old in symbols:
+                    symbols[new].extend(symbols.pop(old))
+
+
 def read_bhavcopy(folder, first_month, last_month):
     """Return ({month: {symbol: packed days}}, unreadable files with their columns).
 
     Days are packed into arrays so that years of data fit in a 1 GB VM.
     """
+    seen = {}
     out = defaultdict(lambda: defaultdict(lambda: array("d")))
     bad, dates = [], {}
     for name, stream in open_texts(folder, first_month, last_month):
@@ -1408,6 +1496,7 @@ def read_bhavcopy(folder, first_month, last_month):
             bad.append(f"{name} (columns: {', '.join(head)[:300]})")
             continue
         sym, ser, day, hi, lo, close, value = (head[c] for c in layout[:7])
+        isin = head.get("ISIN")
         for r in rows:
             if len(r) <= max(sym, ser, day, hi, lo, close, value) or r[ser].strip() != "EQ":
                 continue
@@ -1423,8 +1512,11 @@ def read_bhavcopy(folder, first_month, last_month):
             except ValueError:
                 continue
             if c > 0:
-                out[month][r[sym].strip()].extend(
-                    (d.toordinal(), v * layout[7], 100 * (h - l) / c, c))
+                name = r[sym].strip()
+                out[month][name].extend((d.toordinal(), v * layout[7], 100 * (h - l) / c, c))
+                if isin is not None and d.toordinal() >= seen.get(name, (0, ""))[0]:
+                    seen[name] = (d.toordinal(), r[isin].strip())
+    join_renamed(out, seen)
     return out, bad
 
 
@@ -1565,7 +1657,7 @@ if __name__ == "__main__":
 
 Kite login, minute candle download and live quotes. Read-only: it has no order code.
 
-<!-- FILE: nse-intraday/kite_data.py | SHA256: db0d56fa27161719454da326b2d8953de09e53f59e88dc3710bb2dfa16a4f654 -->
+<!-- FILE: nse-intraday/kite_data.py | SHA256: 0f7fff89e8f7a1f95cf4cae38ee56812703d2e6afe7b69808d3d4f89ec1ff05c -->
 ``````python
 """Step 2: log in to Kite yourself, then download minute candles for the shortlist.
 
@@ -1590,6 +1682,7 @@ import urllib.parse
 import urllib.request
 
 import cloud
+import net
 import settings
 
 API = "https://api.kite.trade"
@@ -1618,7 +1711,7 @@ class Kite:
             self.last = time.monotonic()
             try:
                 req = urllib.request.Request(API + path, body, headers)
-                with urllib.request.urlopen(req, timeout=timeout) as r:
+                with net.urlopen(req, timeout=timeout) as r:
                     return r.read()
             except urllib.error.HTTPError as e:
                 if e.code != 429 and e.code < 500:
@@ -1723,7 +1816,7 @@ def download(cfg, kite):
         cloud.upload(path, f"minute/{symbol}/{month}.csv")
         if not candles:
             empty.append(f"{symbol} {month}")
-        if i % 25 == 0 or i == len(todo):
+        if i % 25 == 0 or i in (1, len(todo)):
             print(f"{i}/{len(todo)} downloaded", flush=True)
     if missing:
         print(f"WARNING: not on Kite now (delisted or renamed), so left out of the test: "
@@ -2471,7 +2564,7 @@ if __name__ == "__main__":
 
 Records live prices and depth for later order-flow tests. Runs apart from paper trading and has no order code.
 
-<!-- FILE: nse-intraday/recorder.py | SHA256: 1a006bd85f97fb5f541772654d407bc34d8397226d650d3163f6c8f34deff81d -->
+<!-- FILE: nse-intraday/recorder.py | SHA256: d58417a939bccc135cea32492cd8f3d4c35d8e5c2c320aaa55bcc77d9def80e9 -->
 ``````python
 """Records live Kite prices for this month's stocks, for later order-flow tests.
 
@@ -2487,6 +2580,7 @@ import io
 import json
 import os
 import signal
+import ssl
 import struct
 import time
 import traceback
@@ -2495,6 +2589,7 @@ from collections import Counter
 
 import cloud
 import login
+import net
 import settings
 import shortlist
 import telegram
@@ -2518,8 +2613,13 @@ class Feed:
     def __init__(self, key, token, instruments, url=URL):
         import websocket                                      # only this class needs the package
         query = urllib.parse.urlencode({"api_key": key, "access_token": token})
-        try:
-            self.ws = websocket.create_connection(f"{url}?{query}", timeout=SILENCE,
+        place = urllib.parse.urlsplit(url)
+        secure = place.scheme == "wss"
+        try:                                                  # connect here, so IPv4 is tried first
+            sock = net.connect((place.hostname, place.port or 443), SILENCE)
+            if secure:
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=place.hostname)
+            self.ws = websocket.create_connection(f"{url}?{query}", timeout=SILENCE, socket=sock,
                                                   header=["X-Kite-Version: 3"])
             self.ws.send(json.dumps({"a": "subscribe", "v": instruments}))
             self.ws.send(json.dumps({"a": "mode", "v": ["full", instruments]}))
@@ -3025,7 +3125,7 @@ def backup(cfg, extra=()):
 
 Sends Telegram messages and files in the background, with retries.
 
-<!-- FILE: nse-intraday/telegram.py | SHA256: 59416c8cdcf8a0ea34bc4992fd7abb6f71038245b253c52671b43e8263046385 -->
+<!-- FILE: nse-intraday/telegram.py | SHA256: 5afbe27897d16ffc3ffc9e37bd7ca06db5fdf4392d8cb7e44cb855c07095ad79 -->
 ``````python
 """Sends Telegram messages from a background thread, so a slow network never delays trading.
 
@@ -3042,6 +3142,7 @@ import urllib.request
 import uuid
 
 import cloud
+import net
 
 
 class Telegram:
@@ -3093,7 +3194,7 @@ class Telegram:
         """True when sent, or when Telegram rejects it for good. The token is never printed."""
         try:
             req = urllib.request.Request(f"{self.base}/{method}", body, {"Content-Type": kind})
-            with urllib.request.urlopen(req, timeout=30):
+            with net.urlopen(req, timeout=30):
                 return True
         except urllib.error.HTTPError as e:
             if e.code == 429 or e.code >= 500:
@@ -3859,7 +3960,7 @@ output "static_ip" {
 
 Tests for the rules, sizing, charges, shortlist and backtest.
 
-<!-- FILE: nse-intraday/tests/test_pipeline.py | SHA256: 294c0b95650c9df606a2f63dd89b29ef61140483606a2276edef7ee90d05e35e -->
+<!-- FILE: nse-intraday/tests/test_pipeline.py | SHA256: 5724319edfded3d8b281247bc0280a299534f3e8b57b997a27dc2af9321f33ca -->
 ``````python
 """Run with:  python -m unittest discover tests
 
@@ -3930,6 +4031,7 @@ def quietly(fn, *args, **kw):
 class Rules(unittest.TestCase):
     def setUp(self):
         self.cfg = settings.load()
+        self.cfg.strategy.leg_start = "today"        # the invented days hold a whole move
 
     def signals(self, history, day):
         ctx = make_context(history, self.cfg.strategy)
@@ -3961,6 +4063,48 @@ class Rules(unittest.TestCase):
         day[31] = day[31]._replace(l=984.4)
         self.assertEqual(self.signals(HISTORY, day), [])
 
+    def previous(self, last_day):
+        """Setup at today's open, with the move allowed to begin in last_day."""
+        self.cfg.strategy.leg_start = "previous"
+        return Setup(make_context(HISTORY[:-1] + [last_day], self.cfg.strategy), self.cfg.strategy)
+
+    def test_move_can_begin_in_the_previous_session(self):
+        rise = path_day([(1000 + i * 40 / 374, 1000) for i in range(375)])
+        s = self.previous(rise)
+        self.assertEqual((s.lo, s.hi, s.hi_m), (1000, 1040, 929 - 1440))
+        self.assertAlmostEqual(s.top, 1040 - 0.705 * 40)
+        self.assertEqual((len(s.bars), s.five, s.touch_m, s.absorb), (75, [], None, None))
+        s.on_minute(Candle(555, 1010, 1011, 1009, 1010, 1000))   # opens inside the zone
+        self.assertEqual((s.touch_m, s.dead), (555, False))
+        s.on_minute(Candle(556, 1010, 1010, 1004, 1005, 1000))   # beyond 88.6%
+        self.assertTrue(s.dead)
+        s.on_minute(Candle(557, 1005, 1041, 1005, 1041, 1000))   # a new high starts a new move
+        self.assertEqual((s.hi, s.dead, s.touch_m), (1041, False, None))
+
+    def test_short_mirrors_the_previous_session(self):
+        rise = path_day([(1000 + i * 40 / 374, 1000) for i in range(375)])
+        s = self.cfg.strategy
+        s.leg_start = "previous"
+        ctx = make_context([flip(d) for d in HISTORY[:-1] + [rise]], s)
+        self.assertEqual(ctx.side, -1)
+        self.assertAlmostEqual(Setup(ctx, s).top + 2000, self.previous(rise).top)
+
+    def test_today_setting_ignores_the_previous_session(self):
+        self.assertEqual(make_context(HISTORY, self.cfg.strategy).before, ())
+
+    def test_new_high_after_the_low_is_not_a_pullback(self):
+        """A candle can dip and then make the day's high. Its low came before that high."""
+        s = settings.load().strategy
+        setup = Setup(Context(1, Value(200, 210, 220), 10, {k: 1 for k in range(111, 187)}), s)
+        lows = [100, 95, 96, 97, 98]                          # dips, then the last minute spikes
+        highs = [101, 99, 100, 101, 170]
+        for m in range(555, 560):
+            setup.on_minute(Candle(m, 99, 101, 80, 100, 10))
+        for i, m in enumerate(range(560, 565)):
+            self.assertIsNone(setup.on_minute(Candle(m, lows[i], highs[i], lows[i], highs[i], 100)))
+        self.assertTrue(setup.bottom <= 95 <= setup.top)      # the dip is inside the new zone
+        self.assertIsNone(setup.absorb)
+
     def test_no_direction_when_value_is_flat(self):
         self.assertIsNone(make_context([quiet_day(1000)] * 10, self.cfg.strategy))
 
@@ -3973,6 +4117,7 @@ class Rules(unittest.TestCase):
 class Execution(unittest.TestCase):
     def setUp(self):
         self.cfg = settings.load()
+        self.cfg.strategy.leg_start = "today"        # the invented days hold a whole move
 
     def day(self, today, history=HISTORY, n=1):
         ctx = make_context(history, self.cfg.strategy)
@@ -4058,6 +4203,21 @@ class Shortlist(unittest.TestCase):
         self.assertEqual(len(bad), 1)
         self.assertIn("(columns: A, B)", bad[0])
 
+    def test_renamed_stock_keeps_its_history(self):
+        def row(day, symbol, isin, price):
+            return f"{day},{symbol},EQ,{price + 5},{price - 5},{price},5000,{isin}\n"
+        head = "TradDt,TckrSymb,SctySrs,HghPric,LwPric,ClsPric,TtlTrfVal,ISIN\n"
+        with tempfile.TemporaryDirectory() as d:
+            # OLD becomes NEW halfway through January. KEEP only gets a new ISIN, as after a split.
+            Path(d, "2024-01-03.csv").write_text(head + row("2024-01-03", "OLD", "IN1", 100)
+                                                 + row("2024-01-03", "KEEP", "IN2", 200))
+            Path(d, "2024-01-20.csv").write_text(head + row("2024-01-20", "NEW", "IN1", 110)
+                                                 + row("2024-01-20", "KEEP", "IN3", 100))
+            data, _ = shortlist.read_bhavcopy(d, "2024-01", "2024-01")
+        self.assertEqual(set(data["2024-01"]), {"NEW", "KEEP"})
+        for symbol in ("NEW", "KEEP"):
+            self.assertEqual(len(shortlist.by_day(data["2024-01"][symbol])), 2)
+
     def test_month_from_file_name(self):
         for name, month in (
                 ("cm05JAN2024bhav.csv.zip", "2024-01"), ("a/2019/cm31DEC2020bhav.csv", "2020-12"),
@@ -4105,6 +4265,7 @@ class EndToEnd(unittest.TestCase):
     def test_whole_pipeline_and_single_use_holdout(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = settings.load()
+            cfg.strategy.leg_start = "today"        # the invented days hold a whole move
             bhav = Path(tmp, "bhav")
             bhav.mkdir()
             cfg.data.bhavcopy_dir, cfg.data.data_dir = str(bhav), Path(tmp, "data")
@@ -4147,7 +4308,7 @@ if __name__ == "__main__":
 
 Tests for paper trading, alerts, restarts and the ledger.
 
-<!-- FILE: nse-intraday/tests/test_paper.py | SHA256: eb4905f28cbc4ffd45ff3e32551421f705a8ad4410a034aa216da658521bdd01 -->
+<!-- FILE: nse-intraday/tests/test_paper.py | SHA256: ca51fb17be42490da255365f0b14155f1271a2fadaccdf9256560d97cb62d169 -->
 ``````python
 """Paper trading against a simulated market, clock and Telegram. Nothing leaves this PC."""
 import contextlib
@@ -4276,6 +4437,7 @@ class Paper(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cfg = settings.load()
+        self.cfg.strategy.leg_start = "today"        # the invented days hold a whole move
         self.cfg.data.data_dir = Path(tmp.name)
         self.tg = FakeTelegram()
 
@@ -4484,6 +4646,7 @@ class LiveShortlist(unittest.TestCase):
     def test_picks_current_month_and_keeps_old_ones(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = settings.load()
+            cfg.strategy.leg_start = "today"        # the invented days hold a whole move
             cfg.data.data_dir, cfg.data.bhavcopy_dir = Path(d, "data"), str(Path(d, "b"))
             Path(d, "b").mkdir()
             rows = [["TradDt", "TckrSymb", "SctySrs", "HghPric", "LwPric", "ClsPric", "TtlTrfVal"]]
@@ -4511,7 +4674,7 @@ if __name__ == "__main__":
 
 Tests for the VM jobs with a simulated bucket.
 
-<!-- FILE: nse-intraday/tests/test_vm.py | SHA256: 6777433596643176d76c4f36bb977e62f3eb479b5c905e546c6ef9401d6a176b -->
+<!-- FILE: nse-intraday/tests/test_vm.py | SHA256: 773807e1fa06b513e3d5ba03acc7c546fa72a5505591d3265090d15a6a119642 -->
 ``````python
 """The VM jobs against a simulated bucket, Kite and Telegram. Nothing leaves this PC."""
 import contextlib
@@ -4595,6 +4758,7 @@ class Vm(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         cfg = settings.load()
+        cfg.strategy.leg_start = "today"        # the invented days hold a whole move
         cfg.data.data_dir = Path(tmp.name)
         cfg.data.years, cfg.data.end_month, cfg.validation.holdout_months = 1, "2025-12", 3
         return cfg
@@ -4675,7 +4839,7 @@ if __name__ == "__main__":
 
 Tests for recording and the order-flow rules, with a simulated price stream.
 
-<!-- FILE: nse-intraday/tests/test_recorder.py | SHA256: c83cedf438b75441f4a56b7aa665c8eec2e4946d19dbadf4b6c86fce89f8c369 -->
+<!-- FILE: nse-intraday/tests/test_recorder.py | SHA256: 7da9c659b736caf1a7269d749e421fbc62de4a470f4b5030edd162af11a01312 -->
 ``````python
 """Price recording and order flow, with a simulated price stream. Nothing leaves this PC."""
 import base64
@@ -4700,6 +4864,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cloud
 import login
+import net
 import orderflow
 import recorder
 import settings
@@ -4945,6 +5110,25 @@ class Flow(unittest.TestCase):
         self.assertEqual((named["bid1_price"], named["bid1_qty"], named["bid1_orders"]), (99.95, 10, 1))
         self.assertEqual((named["ask5_price"], named["ask5_qty"], named["ask5_orders"]), (100.25, 24, 2))
         self.assertEqual(list(recorder.parse(b"\x00")), [])
+
+
+class Network(unittest.TestCase):
+    def test_ipv4_is_tried_first_and_ipv6_still_works(self):
+        found = [(socket.AF_INET6, 1, 6, "", ("::1", 443, 0, 0)),
+                 (socket.AF_INET, 1, 6, "", ("127.0.0.1", 443))]
+        for refuse, tried in (((), ["127.0.0.1"]), (("127.0.0.1",), ["127.0.0.1", "::1"])):
+            seen = []
+
+            def connect(where):
+                seen.append(where[0])
+                if where[0] in refuse:
+                    raise TimeoutError("no answer")
+
+            with mock.patch.object(net.socket, "getaddrinfo", return_value=found), \
+                    mock.patch.object(net.socket, "socket") as sock:
+                sock.return_value.connect.side_effect = connect
+                net.connect(("example.test", 443), 5)
+            self.assertEqual(seen, tried)
 
 
 @unittest.skipUnless(importlib.util.find_spec("websocket"), "websocket-client is not installed")

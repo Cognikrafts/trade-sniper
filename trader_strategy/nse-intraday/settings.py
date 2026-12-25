@@ -28,6 +28,8 @@ def load(path=HERE / "config.toml"):
         setattr(cfg.session, name, minutes(getattr(cfg.session, name)))
     if cfg.strategy.zone_location not in ("discount", "outside"):
         raise SystemExit('zone_location must be "discount" or "outside"')
+    if cfg.strategy.leg_start not in ("previous", "today"):
+        raise SystemExit('leg_start must be "previous" or "today"')
     return cfg
 
 

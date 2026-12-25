@@ -39,7 +39,7 @@ Subfolders are included.
 python shortlist.py
 ```
 
-This picks up to 15 stocks for each month, using only data from earlier months. The result is saved in `data\shortlist.csv`. Look into any warning about missing months before you continue.
+This picks up to 50 stocks for each month, using only data from earlier months. The result is saved in `data\shortlist.csv`. Look into any warning about missing months before you continue.
 
 ## 4. Download minute candles
 
@@ -246,7 +246,7 @@ The commands named below are shown by `terraform output`, run in the `terraform`
 2. Run `backtest_command`. Open the link it prints, log in to Kite and paste the `request_token`.
 3. Close the window if you like. The report and `trades.csv` arrive on Telegram and are saved in the bucket under `backtest/`. The VM then switches itself off.
 
-The first run downloads the candles, which takes at least 7 minutes. They are saved in the bucket, so later runs only fetch what is missing. Add `--no-login` to test only saved candles.
+The first run downloads the candles, which takes at least 13 minutes. They are saved in the bucket, so later runs only fetch what is missing. Add `--no-login` to test only saved candles.
 
 A run is stopped after 1 hour. If that happens, run it again: it continues with the candles it already has. If the VM is too slow, set `machine_type = "e2-small"`, then run `plan` and `apply`.
 
@@ -283,10 +283,11 @@ All of these are in `config.toml`.
 |---|---|---|
 | `years` | 3 | Years of history to test |
 | `end_month` | `2026-11` | Last month tested. Don't change it: a later month would expose the held-back months. |
-| `size` | 15 | Stocks picked per month |
+| `size` | 50 | Stocks picked per month |
 | `risk_per_trade` | 500 | Planned loss limit per trade, in Rs |
 | `max_daily_loss` | 1250 | Planned daily loss limit, in Rs |
 | `max_position_value` | 100000 | Largest position, in Rs. The default is twice the Rs 50,000 capital, so it needs intraday leverage. |
+| `leg_start` | `"previous"` | Lets the move begin in the previous session. `"today"` only counts moves that begin after 9:15, as in the first baseline. |
 | `zone_location` | `"discount"` | `"outside"` allows more setups, but moves further from the original bot |
 
 After changing `years` or anything under `[shortlist]`, repeat steps 3 to 5. For other settings, just run the backtest again.

@@ -67,6 +67,7 @@ def quietly(fn, *args, **kw):
 class Rules(unittest.TestCase):
     def setUp(self):
         self.cfg = settings.load()
+        self.cfg.strategy.leg_start = "today"        # the invented days hold a whole move
 
     def signals(self, history, day):
         ctx = make_context(history, self.cfg.strategy)
@@ -98,6 +99,48 @@ class Rules(unittest.TestCase):
         day[31] = day[31]._replace(l=984.4)
         self.assertEqual(self.signals(HISTORY, day), [])
 
+    def previous(self, last_day):
+        """Setup at today's open, with the move allowed to begin in last_day."""
+        self.cfg.strategy.leg_start = "previous"
+        return Setup(make_context(HISTORY[:-1] + [last_day], self.cfg.strategy), self.cfg.strategy)
+
+    def test_move_can_begin_in_the_previous_session(self):
+        rise = path_day([(1000 + i * 40 / 374, 1000) for i in range(375)])
+        s = self.previous(rise)
+        self.assertEqual((s.lo, s.hi, s.hi_m), (1000, 1040, 929 - 1440))
+        self.assertAlmostEqual(s.top, 1040 - 0.705 * 40)
+        self.assertEqual((len(s.bars), s.five, s.touch_m, s.absorb), (75, [], None, None))
+        s.on_minute(Candle(555, 1010, 1011, 1009, 1010, 1000))   # opens inside the zone
+        self.assertEqual((s.touch_m, s.dead), (555, False))
+        s.on_minute(Candle(556, 1010, 1010, 1004, 1005, 1000))   # beyond 88.6%
+        self.assertTrue(s.dead)
+        s.on_minute(Candle(557, 1005, 1041, 1005, 1041, 1000))   # a new high starts a new move
+        self.assertEqual((s.hi, s.dead, s.touch_m), (1041, False, None))
+
+    def test_short_mirrors_the_previous_session(self):
+        rise = path_day([(1000 + i * 40 / 374, 1000) for i in range(375)])
+        s = self.cfg.strategy
+        s.leg_start = "previous"
+        ctx = make_context([flip(d) for d in HISTORY[:-1] + [rise]], s)
+        self.assertEqual(ctx.side, -1)
+        self.assertAlmostEqual(Setup(ctx, s).top + 2000, self.previous(rise).top)
+
+    def test_today_setting_ignores_the_previous_session(self):
+        self.assertEqual(make_context(HISTORY, self.cfg.strategy).before, ())
+
+    def test_new_high_after_the_low_is_not_a_pullback(self):
+        """A candle can dip and then make the day's high. Its low came before that high."""
+        s = settings.load().strategy
+        setup = Setup(Context(1, Value(200, 210, 220), 10, {k: 1 for k in range(111, 187)}), s)
+        lows = [100, 95, 96, 97, 98]                          # dips, then the last minute spikes
+        highs = [101, 99, 100, 101, 170]
+        for m in range(555, 560):
+            setup.on_minute(Candle(m, 99, 101, 80, 100, 10))
+        for i, m in enumerate(range(560, 565)):
+            self.assertIsNone(setup.on_minute(Candle(m, lows[i], highs[i], lows[i], highs[i], 100)))
+        self.assertTrue(setup.bottom <= 95 <= setup.top)      # the dip is inside the new zone
+        self.assertIsNone(setup.absorb)
+
     def test_no_direction_when_value_is_flat(self):
         self.assertIsNone(make_context([quiet_day(1000)] * 10, self.cfg.strategy))
 
@@ -110,6 +153,7 @@ class Rules(unittest.TestCase):
 class Execution(unittest.TestCase):
     def setUp(self):
         self.cfg = settings.load()
+        self.cfg.strategy.leg_start = "today"        # the invented days hold a whole move
 
     def day(self, today, history=HISTORY, n=1):
         ctx = make_context(history, self.cfg.strategy)
@@ -195,6 +239,21 @@ class Shortlist(unittest.TestCase):
         self.assertEqual(len(bad), 1)
         self.assertIn("(columns: A, B)", bad[0])
 
+    def test_renamed_stock_keeps_its_history(self):
+        def row(day, symbol, isin, price):
+            return f"{day},{symbol},EQ,{price + 5},{price - 5},{price},5000,{isin}\n"
+        head = "TradDt,TckrSymb,SctySrs,HghPric,LwPric,ClsPric,TtlTrfVal,ISIN\n"
+        with tempfile.TemporaryDirectory() as d:
+            # OLD becomes NEW halfway through January. KEEP only gets a new ISIN, as after a split.
+            Path(d, "2024-01-03.csv").write_text(head + row("2024-01-03", "OLD", "IN1", 100)
+                                                 + row("2024-01-03", "KEEP", "IN2", 200))
+            Path(d, "2024-01-20.csv").write_text(head + row("2024-01-20", "NEW", "IN1", 110)
+                                                 + row("2024-01-20", "KEEP", "IN3", 100))
+            data, _ = shortlist.read_bhavcopy(d, "2024-01", "2024-01")
+        self.assertEqual(set(data["2024-01"]), {"NEW", "KEEP"})
+        for symbol in ("NEW", "KEEP"):
+            self.assertEqual(len(shortlist.by_day(data["2024-01"][symbol])), 2)
+
     def test_month_from_file_name(self):
         for name, month in (
                 ("cm05JAN2024bhav.csv.zip", "2024-01"), ("a/2019/cm31DEC2020bhav.csv", "2020-12"),
@@ -242,6 +301,7 @@ class EndToEnd(unittest.TestCase):
     def test_whole_pipeline_and_single_use_holdout(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = settings.load()
+            cfg.strategy.leg_start = "today"        # the invented days hold a whole move
             bhav = Path(tmp, "bhav")
             bhav.mkdir()
             cfg.data.bhavcopy_dir, cfg.data.data_dir = str(bhav), Path(tmp, "data")

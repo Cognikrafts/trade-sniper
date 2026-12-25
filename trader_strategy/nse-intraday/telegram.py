@@ -13,6 +13,7 @@ import urllib.request
 import uuid
 
 import cloud
+import net
 
 
 class Telegram:
@@ -64,7 +65,7 @@ class Telegram:
         """True when sent, or when Telegram rejects it for good. The token is never printed."""
         try:
             req = urllib.request.Request(f"{self.base}/{method}", body, {"Content-Type": kind})
-            with urllib.request.urlopen(req, timeout=30):
+            with net.urlopen(req, timeout=30):
                 return True
         except urllib.error.HTTPError as e:
             if e.code == 429 or e.code >= 500:

@@ -2,13 +2,13 @@
 # environment variables.
 
 [data]
-bhavcopy_dir = ""        # e.g. 'D:\bhavcopy' (single quotes). Subfolders and .zip files are read too.
+bhavcopy_dir = '../../watchlist_pipeline/data/market_data/bhavcopy/nse'   # or any folder, e.g. 'D:\bhavcopy'. Subfolders and .zip files are read too.
 data_dir = "data"        # shortlist, candles and results; ignored by git
 years = 3                # history to test, ending at end_month
 end_month = "2026-11"    # keep this fixed: moving it would expose the held-back months
 
 [shortlist]
-size = 15                # stocks per month
+size = 50                # stocks per month (was 15: too few trades to judge the rules)
 lookback_months = 3      # uses only months BEFORE the one being traded
 min_days_per_month = 15  # skip a month if the bhavcopy has bigger gaps than this
 min_price = 100
@@ -39,6 +39,9 @@ retest_bars = 2          # 5-minute candles allowed for the second push
 # "discount" = longs only below value, shorts only above (as in the original bot)
 # "outside"  = the zone may be on either side of the value area
 zone_location = "discount"
+# "previous" = the move may begin in the previous session (the MNQ bot includes the overnight session)
+# "today"    = only moves that begin after 09:15 (the first baseline)
+leg_start = "previous"
 # Rescaled from MNQ to each stock. These are assumptions, not known-good values.
 history_days = 10        # days used for normal range and volume
 min_leg_range = 0.25     # smallest leg, as a fraction of the average daily range

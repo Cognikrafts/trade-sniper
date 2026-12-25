@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 
 import cloud
+import net
 import settings
 
 API = "https://api.kite.trade"
@@ -49,7 +50,7 @@ class Kite:
             self.last = time.monotonic()
             try:
                 req = urllib.request.Request(API + path, body, headers)
-                with urllib.request.urlopen(req, timeout=timeout) as r:
+                with net.urlopen(req, timeout=timeout) as r:
                     return r.read()
             except urllib.error.HTTPError as e:
                 if e.code != 429 and e.code < 500:
@@ -154,7 +155,7 @@ def download(cfg, kite):
         cloud.upload(path, f"minute/{symbol}/{month}.csv")
         if not candles:
             empty.append(f"{symbol} {month}")
-        if i % 25 == 0 or i == len(todo):
+        if i % 25 == 0 or i in (1, len(todo)):
             print(f"{i}/{len(todo)} downloaded", flush=True)
     if missing:
         print(f"WARNING: not on Kite now (delisted or renamed), so left out of the test: "

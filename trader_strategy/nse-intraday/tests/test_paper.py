@@ -125,6 +125,7 @@ class Paper(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cfg = settings.load()
+        self.cfg.strategy.leg_start = "today"        # the invented days hold a whole move
         self.cfg.data.data_dir = Path(tmp.name)
         self.tg = FakeTelegram()
 
@@ -333,6 +334,7 @@ class LiveShortlist(unittest.TestCase):
     def test_picks_current_month_and_keeps_old_ones(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = settings.load()
+            cfg.strategy.leg_start = "today"        # the invented days hold a whole move
             cfg.data.data_dir, cfg.data.bhavcopy_dir = Path(d, "data"), str(Path(d, "b"))
             Path(d, "b").mkdir()
             rows = [["TradDt", "TckrSymb", "SctySrs", "HghPric", "LwPric", "ClsPric", "TtlTrfVal"]]

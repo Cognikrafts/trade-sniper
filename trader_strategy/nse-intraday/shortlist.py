@@ -89,11 +89,29 @@ def by_day(packed):
     return {packed[i]: tuple(packed[i + 1:i + 4]) for i in range(0, len(packed), 4)}
 
 
+def join_renamed(data, seen):
+    """Move days saved under an old symbol to the company's newest one, matched by ISIN.
+
+    seen = {symbol: (last day, ISIN)}. Kite only knows the newest symbol.
+    """
+    newest = {}
+    for symbol, (day, isin) in seen.items():
+        if isin and day > newest.get(isin, (0, ""))[0]:
+            newest[isin] = (day, symbol)
+    for old, (day, isin) in seen.items():
+        new = newest[isin][1] if isin else old
+        if new != old:
+            for symbols in data.values():
+                if old in symbols:
+                    symbols[new].extend(symbols.pop(old))
+
+
 def read_bhavcopy(folder, first_month, last_month):
     """Return ({month: {symbol: packed days}}, unreadable files with their columns).
 
     Days are packed into arrays so that years of data fit in a 1 GB VM.
     """
+    seen = {}
     out = defaultdict(lambda: defaultdict(lambda: array("d")))
     bad, dates = [], {}
     for name, stream in open_texts(folder, first_month, last_month):
@@ -104,6 +122,7 @@ def read_bhavcopy(folder, first_month, last_month):
             bad.append(f"{name} (columns: {', '.join(head)[:300]})")
             continue
         sym, ser, day, hi, lo, close, value = (head[c] for c in layout[:7])
+        isin = head.get("ISIN")
         for r in rows:
             if len(r) <= max(sym, ser, day, hi, lo, close, value) or r[ser].strip() != "EQ":
                 continue
@@ -119,8 +138,11 @@ def read_bhavcopy(folder, first_month, last_month):
             except ValueError:
                 continue
             if c > 0:
-                out[month][r[sym].strip()].extend(
-                    (d.toordinal(), v * layout[7], 100 * (h - l) / c, c))
+                name = r[sym].strip()
+                out[month][name].extend((d.toordinal(), v * layout[7], 100 * (h - l) / c, c))
+                if isin is not None and d.toordinal() >= seen.get(name, (0, ""))[0]:
+                    seen[name] = (d.toordinal(), r[isin].strip())
+    join_renamed(out, seen)
     return out, bad
 
 

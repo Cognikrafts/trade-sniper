@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cloud
 import login
+import net
 import orderflow
 import recorder
 import settings
@@ -266,6 +267,25 @@ class Flow(unittest.TestCase):
         self.assertEqual((named["bid1_price"], named["bid1_qty"], named["bid1_orders"]), (99.95, 10, 1))
         self.assertEqual((named["ask5_price"], named["ask5_qty"], named["ask5_orders"]), (100.25, 24, 2))
         self.assertEqual(list(recorder.parse(b"\x00")), [])
+
+
+class Network(unittest.TestCase):
+    def test_ipv4_is_tried_first_and_ipv6_still_works(self):
+        found = [(socket.AF_INET6, 1, 6, "", ("::1", 443, 0, 0)),
+                 (socket.AF_INET, 1, 6, "", ("127.0.0.1", 443))]
+        for refuse, tried in (((), ["127.0.0.1"]), (("127.0.0.1",), ["127.0.0.1", "::1"])):
+            seen = []
+
+            def connect(where):
+                seen.append(where[0])
+                if where[0] in refuse:
+                    raise TimeoutError("no answer")
+
+            with mock.patch.object(net.socket, "getaddrinfo", return_value=found), \
+                    mock.patch.object(net.socket, "socket") as sock:
+                sock.return_value.connect.side_effect = connect
+                net.connect(("example.test", 443), 5)
+            self.assertEqual(seen, tried)
 
 
 @unittest.skipUnless(importlib.util.find_spec("websocket"), "websocket-client is not installed")

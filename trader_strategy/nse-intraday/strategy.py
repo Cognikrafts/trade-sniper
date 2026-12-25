@@ -11,7 +11,8 @@ from statistics import mean, median
 Candle = namedtuple("Candle", "m o h l c v")          # m = minutes since midnight, IST
 Value = namedtuple("Value", "val poc vah")
 Signal = namedtuple("Signal", "side stop target")     # real prices
-Context = namedtuple("Context", "side value adr slot_volume")   # value is mirrored for shorts
+# value and before are mirrored for shorts. before = the previous session's candles, or empty
+Context = namedtuple("Context", "side value adr slot_volume before", defaults=[()])
 
 
 def mirror(c):
@@ -70,7 +71,10 @@ def make_context(days, s):
         for k, v in total.items():
             slots[k].append(v)
     adr = mean(max(c.h for c in d) - min(c.l for c in d) for d in days)
-    return Context(side, b, adr, {k: median(v) for k, v in slots.items()})
+    before = ()
+    if s.leg_start == "previous":                             # minutes before midnight are negative
+        before = tuple((c if side > 0 else mirror(c))._replace(m=c.m - 1440) for c in days[-1])
+    return Context(side, b, adr, {k: median(v) for k, v in slots.items()}, before)
 
 
 class Setup:
@@ -83,6 +87,15 @@ class Setup:
         self.dead = False
         self.five, self.bars = [], []
         self.reset()
+        for c in ctx.before:                                  # the move may begin in this session,
+            self._track(c)                                    # but a setup can only confirm today
+            if self.five and self.five[0].m // 5 != c.m // 5:
+                self.bars.append(merge(self.five))
+                self.five = []
+            self.five.append(c)
+        if self.five:
+            self.bars.append(merge(self.five))
+            self.five = []
 
     def reset(self):
         self.absorb = self.retest = None
@@ -101,7 +114,7 @@ class Setup:
         return signal
 
     def _track(self, c):
-        """Day's leg, pullback zone and invalidation."""
+        """The leg (today's, or since the previous session), pullback zone and invalidation."""
         self.run_min = min(self.run_min, c.l)
         if c.h > self.hi:                                     # new extreme = new leg
             self.hi, self.lo, self.hi_m = c.h, self.run_min, c.m
@@ -118,6 +131,8 @@ class Setup:
             self.reset()
 
     def _in_zone(self, low):
+        if self.touch_m is None:                              # no pullback since the latest high
+            return False
         if self.dead or self.hi - self.lo < self.s.min_leg_range * self.ctx.adr:
             return False
         v = self.ctx.value
