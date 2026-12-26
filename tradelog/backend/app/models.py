@@ -332,3 +332,59 @@ class IpoRecommendation(Base):
     day_close: Mapped[float | None] = mapped_column(Float)
     result_source: Mapped[str | None] = mapped_column(String(24))
     result_check: Mapped[str | None] = mapped_column(String(160))       # set when two sources disagree
+
+
+class DividendRecommendation(Base):
+    """One stock a Telegram message put on the dividend ACCUMULATE list. Everything above the result is frozen when it is sent."""
+    __tablename__ = "dividend_recommendations"
+    key: Mapped[str] = mapped_column(String(48), primary_key=True)      # <symbol>:<price date>
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    name: Mapped[str | None] = mapped_column(String(160))
+    industry: Mapped[str | None] = mapped_column(String(80))
+    sent_at: Mapped[datetime] = mapped_column(DateTime)
+    price_date: Mapped[date] = mapped_column(Date)                      # the close the message quoted
+    price: Mapped[float] = mapped_column(Float)
+    buy_below: Mapped[float | None] = mapped_column(Float)
+    score: Mapped[float | None] = mapped_column(Float)
+    yield_pct: Mapped[float | None] = mapped_column(Float)              # on the safe dividend
+    payout_pct: Mapped[float | None] = mapped_column(Float)
+    details: Mapped[dict | None] = mapped_column(JSON)
+    bench_price: Mapped[float | None] = mapped_column(Float)            # NIFTYBEES on price_date
+
+    # result, updated from each day's pipeline file
+    signal: Mapped[str] = mapped_column(String(12))                     # today's signal, or OFF LIST
+    why: Mapped[str | None] = mapped_column(Text)
+    last_in_zone: Mapped[date] = mapped_column(Date)
+    last_price: Mapped[float] = mapped_column(Float)
+    last_date: Mapped[date] = mapped_column(Date)
+    units: Mapped[float] = mapped_column(Float)                         # shares now for 1 bought (splits, bonuses)
+    dividends: Mapped[float] = mapped_column(Float)                     # rupees received per share bought
+    payments: Mapped[Any] = mapped_column(JSON, nullable=True)
+    buy_below_now: Mapped[float | None] = mapped_column(Float)
+    next_ex: Mapped[date | None] = mapped_column(Date)
+    next_ex_announced: Mapped[bool | None] = mapped_column(Boolean)
+    bench_last: Mapped[float | None] = mapped_column(Float)
+    check: Mapped[str | None] = mapped_column(String(160))              # why the return may be off (demerger ...)
+
+
+class DividendShortlist(Base):
+    """One stay of a stock on the dividend shortlist: the day and close it joined at, and why it left. Followed after it leaves too."""
+    __tablename__ = "dividend_shortlist"
+    key: Mapped[str] = mapped_column(String(48), primary_key=True)      # <symbol>:<day it joined>
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    name: Mapped[str | None] = mapped_column(String(160))
+    industry: Mapped[str | None] = mapped_column(String(80))
+    kind: Mapped[str] = mapped_column(String(12))                       # core / reserve, the latest one
+    price_date: Mapped[date] = mapped_column(Date)                      # joined
+    price: Mapped[float] = mapped_column(Float)
+    priority: Mapped[float | None] = mapped_column(Float)               # when it joined
+    bench_price: Mapped[float | None] = mapped_column(Float)
+    left_date: Mapped[date | None] = mapped_column(Date)                # None = still on it
+    left_why: Mapped[str | None] = mapped_column(Text)
+    last_price: Mapped[float] = mapped_column(Float)
+    last_date: Mapped[date] = mapped_column(Date)
+    units: Mapped[float] = mapped_column(Float)
+    dividends: Mapped[float] = mapped_column(Float)
+    payments: Mapped[Any] = mapped_column(JSON, nullable=True)
+    bench_last: Mapped[float | None] = mapped_column(Float)
+    check: Mapped[str | None] = mapped_column(String(160))

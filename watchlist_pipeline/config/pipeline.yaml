@@ -35,11 +35,13 @@ storage:
       - {path: "raw/tapetide/usage_month.json"}
       - {path: "raw/tapetide/store/"}                 # lasting fundamentals cache (fresh by file time + NSE filings)
       - {path: "raw/tapetide/", keep_days: 0}         # older per-day cache folders (today's only)
+      - {path: "raw/tapetide_dividends/"}             # dividend step: dividends/splits since 2018 + adjusted prices (4 MB)
       - {path: "raw/tapetide_price/", keep_days: 0}
       - {path: "raw/newsapi/"}                        # news cache + usage counter
       - {path: "market_context/"}                     # FII/DII + regime history (macro_regime)
       - {path: "trade_model/"}                        # trade-plan journal, outcomes, backtest, calibration
       - {path: "ipo/"}                              # IPO step: past listings, company details, last good GMP
+      - {path: "dividend/"}                         # dividend step: today's list for tradelog, what the last message said
       - {path: "logs/"}                               # step logs are appended to, so bring the old ones back
       - {path: "bhavcopy/nse/", keep_days: 1100}      # history_metrics uses ~3 years (downloaded once; the VM disk keeps it)
       - {path: "bhavcopy/bse/", keep_days: 120}       # merge_bhavcopy uses only today's BSE file
@@ -78,6 +80,7 @@ bhavcopy_wait:
 # ---------------------------------------------------------------------------------------------------------------------
 # Steps, in order. {date} = run date (YYYY-MM-DD). {config:<name>} = path of a rendered config:
 #   config:scraper  config:ranking  config:news  config:fundamentals  config:technical  config:selection  config:global
+#   config:dividend
 # required: true  -> a failure stops the run.  false -> logged, the run continues.
 # success_if: outputs -> the step counts as ok when every `expect` file exists, even with a non-zero exit code.
 # Turn a step off with enabled: false.
@@ -208,3 +211,10 @@ steps:
     args: []
     required: false                      # exit 2 = a site was unavailable and older data was used
     expect: ["ipo/recommendation.json"]
+
+  # --- dividend stocks: sound payers, buy-below price, payout calendar. Last, so the trading steps get their API calls first ---
+  - name: dividend
+    script: dividend_picks.py
+    args: ["--config", "{config:dividend}", "--fundamentals-config", "{config:fundamentals}", "--date", "{date}"]
+    required: false                      # must never hold back the trade plan (time cap: max_minutes in dividend.yaml)
+    expect: ["{date}/dividend_picks.md"]

@@ -30,6 +30,7 @@ The order and arguments are in `config/pipeline.yaml` → `steps:`. They match t
 | 12 | stage1_equation | `stage1_equation.py --date D` (Top 15 + Fresh list) |
 | 13 | trade_plan | `trade_plan.py --date D` (Entry / SL / T1 / T2 + global verdict for Top 15 + Fresh, learning loop; optional) |
 | 14 | ipo | `ipo_recommend.py` (IPOs open today: GMP + QIB verdict; optional, see the end of this file) |
+| 15 | dividend | `dividend_picks.py --date D` (dividend stocks: checks, buy-below price, payout calendar; optional, see the end of this file) |
 
 `required: true` steps stop the run if they fail. `nse_scraper`, `global_indices`, `fundamentals_extras`, `news` and `macro_regime` are optional:
 the run continues without them. Each run writes `market_data/<date>/pipeline_run.json` (status and time of every
@@ -355,3 +356,204 @@ is used; if both go, QIB alone decides.
 * NSE refuses cloud addresses, and the others may too. `deploy/pc/nse-pages-upload.ps1` uploads the PC's copy of the IPO
   data every evening, so the VM has GMP and fundamentals to fall back on. QIB on the last day must come from IPOJi live.
 * Exit code 2 = a site was unavailable (the pipeline logs it as an optional-step failure and continues).
+
+## Dividend step (`steps/dividend_picks.py`)
+
+Finds NSE dividend stocks that can afford what they pay, says what price is reasonable, and shows which months they pay in. The last
+step, optional, so the trading steps get their API calls first and a failure never holds back the trade plan. It stops downloading
+after 10 minutes (`max_minutes`) and scores what it has. A rule-based screen, not investment advice.
+
+Writes `market_data/<date>/dividend_picks.md` (read this) and `dividend_picks.csv` (every metric). Rules: `config/dividend.yaml`.
+
+Run it alone: `python run_pipeline.py --local --only dividend --skip-bootstrap --force --date D`
+
+**Telegram and the Dividends tab.** `market_data/dividend/recommendation.json` holds the list, the message, and the prices, dividends and
+splits of every earlier pick. tradelog sends the message when it is due (the first run of a week, or a stock joining
+a buy list, ACCUMULATE or STRONG, or reaching its next part), saves its picks and follows them in the Dividends tab. This step sends nothing itself. `dividend_telegram.txt` is a copy to read.
+
+### How it works
+
+1. **Screen.** About 750 NSE stocks: 5+ unbroken years of dividends and a safe yield of 2% or more. Dividends, splits and bonuses
+   come from Tapetide's market-wide list (2018 onward), today's prices from the bhavcopy.
+2. **Prices and fundamentals (Tapetide).** Only the stocks that pass: 1 call for 5 years of prices (saved for 45 days, the
+   bhavcopy adds the days between) and 5 for the company accounts. Accounts are shared with `watchlist_pipeline` and renewed every 10 trading days: each
+   day's run renews the oldest tenth.
+3. **Checks.** One failure = REJECT, with the reason: payout, free cash flow, debt, return on capital, profit drop, size.
+4. **Score 0-100.** Income 30, safety 25, quality 25, valuation 20.
+5. **Price and calendar.** A buy-below price for each stock, and a basket that spreads payouts over the year.
+
+| Signal | Meaning |
+|---|---|
+| **ACCUMULATE** | BUY ZONE, at most 10% above the lowest close of the last 52 weeks, quality 60+, and 15%+ under its 52-week high. The list that is sent and tracked |
+| **STRONG** | BUY ZONE, priority 75+, quality 60+ and 15%+ under its 52-week high, but not near its low. The second list that is sent and tracked |
+| BUY ZONE | Passes every check, score 60+, price at or under buy-below, but on neither list: `accumulate_below` is the price that would put it on one |
+| NEAR | Same, but up to 10% above buy-below |
+| WAIT | Sound, but dearer than that or a lower score |
+| CAUTION | Passes, but look first: the dividends paid and the accounts disagree, the dividend is late, price and profit are both falling, or the price is 40%+ under its usual level |
+| REJECT | Failed a check |
+
+### Building monthly income
+
+1. Buy only from ACCUMULATE and STRONG, each stock in 3 parts, at the prices of its plan (next section).
+2. The planned basket (both lists, priority 60+) takes the highest priorities, at most 12 stocks and 2 per industry, and favours a stock that pays in a month still empty.
+3. For each month still without income the report names sound stocks that pay then and their `accumulate_below` price (the first part
+   price; with a priority under 75 also at most 10% over the 52-week low), and the REITs / InvITs that pay then.
+4. Hold while the stock passes the checks. REJECT or a missed dividend means: look at it again.
+
+### The priority equation
+
+    Priority = Fundamentals^0.60 x FD^0.10 x Valuation^0.15 x Market^0.15          each factor 0-100, at least 10
+    Buy now  = ACCUMULATE or STRONG, and price <= next part price, and 30+ days since the last part
+
+| Factor | What it is |
+|---|---|
+| Fundamentals | Average of the safety and quality parts of the score: payout, cash cover, debt, return on capital, profit growth |
+| FD | 10 years of dividends on today's price / 10 years of FD interest, at most 100. Growth as in "Against a fixed deposit"; unknown counts as none |
+| Valuation | The valuation part of the score: yield and P/E against the stock's own 5 years |
+| Market | The falling-knife check: 100 when the stock's 6-month return is level with the Nifty's or better, 0 when 30 points behind |
+
+75+ is high, 60+ medium, lower is low. Priority orders the lists and picks the basket. It never lets a stock past a failed check: the
+signal comes first. Settings: `priority` in `config/dividend.yaml`.
+
+**Income or total gain.** `style: growth`, in use, is the equation above. `style: income` moves 0.20 of weight from Fundamentals to FD (0.40 / 0.30 / 0.15 / 0.15).
+`fd_price_growth_pct` is the trade-off of one stock without any forecast: the FD rate less the yield = the price growth a year that makes
+the stock equal to the FD, if the dividend only stays level.
+
+**Test** (`tools/dividend_priority_test.py`, 186 payers, quarters 2015-2025). Fundamentals, the largest factor, is **untested**: old accounts are not available.
+Top third of each quarter by each version:
+
+| | Dividends, 5 years, per Rs 100 | Total gain, 5 years | Beat an FD over 5 years | Cut 20%+ within a year |
+|---|--:|--:|--:|--:|
+| FD and valuation only (before) | 32 | 104% | 69% | 31% |
+| With Market, style income | 31 | 104% | 72% | **25%** |
+| **With Market, style growth (in use)** | 28 | 119% | 73% | 25% |
+| Bottom third of style income | 19 | 165% | 73% | 24% |
+
+* **Market** earns its place on dividend safety: the third furthest behind the Nifty cut dividends in 31% of cases, the third level or ahead in
+  17%, lower in 10 of 11 years. It did not reduce later price drops or raise returns.
+* **No version finds the largest price gains.** Low-yield payers gained more. A "total return" factor (yield + dividend growth) was tested for this,
+  did not find higher returns either, and was left out.
+* **Near the 52-week low or not** made no reliable difference among good-value stocks 15%+ under their high in the better half: 12-month return
+  -1.3 points for the ones not near it (t -0.2, better in 6 of 11 years), 5-year gain +20 (t 0.4). Hence the STRONG list beside ACCUMULATE.
+* **The Nifty itself is not a reason to wait.** Stocks 15%+ under their high bought while the Nifty fell returned 49% in 12 months against 9% otherwise,
+  but that is only 8 quarters. So Market compares a stock with the Nifty and never punishes a fall of the whole market.
+* The first version had the part price as a factor. Stocks deeper under their high cut twice as often (32% against 16%, in all 11 years), so
+  the depth of a fall adds no points: it only decides when to buy. Market took over its weight; the weights were not tuned.
+* Today's index members only, so all results look better than they were.
+
+### The shortlist
+
+The best of both buy lists, first in the message and in the tab. A stock must pass all of these (`shortlist` in `config/dividend.yaml`):
+
+1. Priority 75+ (`priority.high`).
+2. 9+ unbroken years of dividends (the records start in 2018) and a 3-year payout of at most 75% of profit.
+3. Dividend not down 20% or more, both over 12 months and against the same number of earlier payments. Ex-dates move: a window can catch
+   one payment more or less, which is not a cut.
+4. **Core** = the best of each industry, at most 6. **Reserve** = passes too, but its industry already has a core stock, at most 2.
+
+High-priority stocks that fail are named with the reason. The shortlist does not change the buy lists or the income plan, and a change in it alone sends
+no message. These limits are a judgement, chosen while looking at one day's list. Only step 3 could be tested (same tool, top half by growth
+style, 131 cases): stocks whose dividend had just fallen returned 2.7 points less in 12 months (t -1.4) and cut again slightly more often
+(27% against 23%). The direction fits, but it is not a reliable difference.
+
+### The price plan
+
+* On the day a stock joins a buy list it gets 3 prices: **15%, 25% and 35% under its 52-week high**. If buy-below is under the first one,
+  all three move down with it. They stay fixed for a year; only a split or bonus changes them.
+* Buy a third when a price is reached, at least 30 days after the part before. No price reached = no purchase; that money stays in cash.
+* A stock in CAUTION, REJECT, WAIT or NEAR buys no further part. A demerger stops its plan.
+* Plans live in `market_data/dividend/state.json`. The step does not know what you really bought.
+* Volume and delivered shares (last 10 sessions against the 120 before) are shown, not used. The study below says why.
+* The Nifty line is information too: a falling market needs no extra rule, the lower prices take care of it.
+
+**Study** (`tools/dividend_fall_study.py`, 421 dividend payers, 2021-2026, rules set before the run):
+
+| Stock is down | under 10% | 10-15% | 15-20% | 20-25% | 25-30% | 30-40% | 40%+ |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Volume, x usual | 0.97 | 0.80 | 0.77 | 0.75 | 0.75 | 0.77 | 0.81 |
+| Delivered shares, x usual | 1.00 | 0.86 | 0.82 | 0.81 | 0.81 | 0.82 | 0.87 |
+
+* Volume does dry up in a fall, most at 20-30% down. The sharp drop itself is busy (1.08x after 15%+ in 10 sessions); the quiet follows.
+* Quiet volume is not a dependable buy signal: against heavy volume at the same depth and quarter, 12-month return +0.8 points (t 0.4).
+  Against normal volume +5.0 (t 2.6), but better in only 9 of 17 quarters, and the price fell a little further first.
+
+| 918 falls of 15%+, 12 months, idle cash at 6% | Median | Average | Lost money | Worst tenth | Money used |
+|---|--:|--:|--:|--:|--:|
+| All at once | 18.4% | 38.4% | 32% | -22.7% | 100% |
+| 3 monthly parts | 15.5% | 35.9% | 33% | -21.7% | 100% |
+| **15 / 25 / 35% steps** | 14.2% | 23.1% | **19%** | **-9.7%** | 60% |
+| Wait for quiet volume | 12.3% | 24.7% | 25% | -15.7% | 71% |
+| 60% at once, rest in cash | 13.5% | 25.5% | 28% | -11.2% | 60% |
+
+The steps are **protection, not extra return**: most of it comes from holding cash. Steps taken from each stock's own earlier falls did no
+better (median 7.8% against 13.8% on the same falls). For a stock found when already 25% down, parts a month apart lost money in 29% of cases, two
+parts at once in 31%. Not tested: the quality checks, the buy-below limit and the exact rule for stocks near their low. The payers are
+today's, so all results look better than they were, and the falls start in only 13 quarters of a mostly strong market.
+
+### Metrics worth knowing
+
+| Metric | Meaning | Good |
+|---|---|---|
+| `yield_safe_pct` | Yield on the lower of the last 12 months' dividend and the 3-year median. Specials do not lift it; cuts lower it | 3%+ |
+| `payout_3y_pct` | Share of profit paid out | 35-60% |
+| `fcf_cover_3y` | Free cash flow / dividends (not for financials) | 1.5+ |
+| `dps_cagr_5y_pct` | Yearly growth of the dividend | 8%+ |
+| `chowder` | Safe yield + dividend growth | 12+ |
+| `buy_below` | Highest price at which both yield and P/E are no dearer than the stock's own 5-year median | price under it |
+| `pe_on_5y_avg_eps` | P/E on average profits, so a cyclical at peak profit does not look cheap | under 20 |
+
+### Against a fixed deposit
+
+`fd_income_year` = the first year the dividend on today's price passes the interest of a 7% FD. `fd_total_year` = the year all dividends so
+far pass all interest so far, usually much later. Growth is the stock's own 5-year rate, at most 8%; the rate and the cap are in
+`config/dividend.yaml` (`fd`). Tax is left out because both are taxed at the same slab rate. No growth on record shows as `-`, a shrinking
+dividend as `no`. Information only: it does not change the score or the signal, and it leaves out the share price, where most of the
+return came from. The cap is there because fast growth rarely lasts: of 353 cases yielding 1.5-2.5% at the end of 2012-2017, 31% grew their
+dividend 15%+ a year over 9 years, 28% matched the FD's income by year 9, and 79% cut by 20%+ at least once (today's survivors only).
+
+### Does the timing work? Tested: no
+
+`tools/dividend_timing_test.py` checks "buy when the yield is above its own 5-year median" using only what was known at each date (215 stocks,
+2015-2025, next 12 months including dividends):
+
+* Those stocks returned **10.6 points a year less** than dividend payers under their median, and did better in 2 of 11 years.
+* They cut the dividend by 20%+ more often: **30% against 13%**.
+
+**Near the 52-week low** (within 10%, set before the test was run), same data: 4.5 points a year less than other dividend payers, better in
+5 of 11 years, t -0.3. Among stocks already cheap on yield: 1.8 points less, better in 4 of 11 years. That is no reliable effect either way.
+Dividends were cut a little more often (30% against 23%). So near-the-low is an entry preference here, not an edge, and a stock that is
+low because profit is falling goes to CAUTION instead.
+
+**Falling knife** (stocks cheap on yield and near the low, 1,395 stock-months; definitions set before the run):
+
+* Waiting until a stock settles did not reduce the worst drop of the next 6 months (0.1 points, better in 4 of 10 years) and gave lower
+  returns in 8 of 10 years, though not by a reliable margin. So there is no such rule.
+* Buying while the Nifty fell did better, not worse: median 12-month return 31% against 2%, drop over 20% in 21% against 37% of cases. But
+  that is 24 months, mostly before sharp recoveries such as 2020. It is a reason not to stop buying, not a promise.
+* 3 monthly parts returned 25.5% against 27.8% for buying at once: the price of the protection.
+
+So a high yield is more often a warning than a bargain, and `buy_below` is a **ceiling against overpaying**, not a signal that the
+price is about to rise. The full rule (with the payout, cash and debt checks) could not be tested fairly: the saved statements are
+restated and today's survivors are the only stocks we have. The test itself uses today's index members, which also bends it.
+
+### Tapetide calls
+
+| Day | Most calls per run |
+|---|---|
+| Weekend / NSE holiday | 2,500 |
+| Trading day | 800 (leaves 1,700 for the pipeline) |
+
+Never more than the account has left. The first fill is about 570 calls (57 dividend history, 85 prices, 425
+fundamentals less what the pipeline already saved), which can take two runs because of the 10-minute cap. After that about 65 a day:
+45 to renew the accounts of a tenth of the stocks, 14 for volumes, a few for new dividends. Prices are renewed every 45 days. A run that stops early keeps what it bought.
+The token is read from the environment, `.env`, or `Documents\.env.txt` (`token_files` in `config/dividend.yaml`).
+
+### Limits
+
+* A next ex-date in bold is announced. One with `~` is an estimate from the last 3 years; companies move them.
+* The dividend list misses about 1 payment in 160. When that alone would drop a stock, the amount comes from the accounts and the note
+  says so. Payments the list repeats are counted once.
+* After a demerger, old prices are adjusted but old dividends are not, so the stock's usual yield looks higher and buy-below lower.
+* Bank bad-loan figures are not in Tapetide: check GNPA / NNPA yourself. REITs and InvITs are listed, not scored.
+* Income is shown before tax.
+* Yahoo is used only by the by-hand timing and priority tests, which need dividends from before 2018.

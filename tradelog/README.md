@@ -263,6 +263,7 @@ and Trades pages have a *Real / Paper* switch, and the **Paper** page shows plan
 | 09:15–15:29 | The executor checks LTP every minute. **Entry:** MARKET (up to max_buy, one session), LIMIT (LTP ≤ entry), or BUY-STOP (entry ≤ LTP ≤ cap); limit and stop entries stay valid for `PAPER_ENTRY_WINDOW` sessions. **Exits:** SL sells all; T1 sells `qty_t1`; T2 sells the rest; a time exit after `PAPER_MAX_HOLD` sessions. After T1, the stop moves from the next session by the plan's rule: `breakeven` (entry), `t1` (T1) or `trail` (high − 2×ATR, never below entry). The other two rules are replayed on the same prices as "shadows", so you can compare them. Every order is a MARKET CNC order and first checks that OpenAlgo is in Analyzer mode. |
 | 15:40 | Paper fills are synced from OpenAlgo's tradebook, the day is closed, and the **ledger** is written. |
 | 14:15–14:50 | Only when an IPO closes today: verdict (APPLY / CONSIDER / SKIP) with GMP, QIB, NII, retail and fundamentals, from the pipeline's IPO step. |
+| After the pipeline | Dividend picks, on the first run of a week or when a stock joins the ACCUMULATE list, with the track record of earlier picks. |
 | 15:45 | Real-trade report, then the paper report with `ledger.csv` attached (Friday: weekly paper summary by strategy, by market regime, and watchlist vs external). |
 
 **Ledger** (`LEDGER_DIR/<date>/`)
@@ -292,6 +293,29 @@ more than 1%, and *not found* when no listing turns up a week after the due date
 
 The tab compares each verdict with the same rule on past listings. ₹ gain assumes you were allotted the smallest
 application. If an IPO's closing date is extended and it is sent twice, the first recommendation is the one that counts.
+
+## Dividends tab
+
+Every stock a dividend message puts on the STRONG list (high priority, not near its low) or the ACCUMULATE list (sound, good value, within 10% of its
+52-week low) is saved in the `dividend_recommendations` table with its price, buy-below,
+yield, score and payout as sent. That part never changes. A message that could not be sent recommends nothing and is retried.
+
+Each pipeline run then updates the result from `dividend/recommendation.json`:
+
+- **Total return** = price change + dividends since the price quoted in the message, before tax. Splits and bonuses are counted.
+  A demerger or a dividend without an amount is marked *check*.
+- **Nifty 50** = the NIFTYBEES ETF over the same days. It reinvests its dividends, so the comparison is fair.
+- **Review** = the stock now fails a check (REJECT) or missed a dividend. The next message lists these with the reason.
+- **OFF LIST** = no longer in the dividend screen, often only because the price rose and the yield fell under 2%.
+
+The Shortlist card on top holds the best of both lists (rules: `watchlist_pipeline/README.md`). Click a stock for its price plan: the three part prices and the day each was reached. Returns are measured from the price in the first
+message, not from your own average. A stock keeps its first recommendation. It counts as a new one only after 90 days off the list. The tab also shows today's
+full list, the estimated income by month, and which stock at what price would fill an empty month. It does not know what you bought.
+
+**The shortlist has its own record** (table `dividend_shortlist`), kept from every pipeline run, message or not. Each stay on the shortlist saves the
+day and close the stock joined at, and the day and reason it left. It is followed after it leaves too, so bad ones are not hidden. Back within 90 days = the same
+stay. *Track record* compares the shortlist with the other picks (those not on the shortlist when they were sent) and the Nifty, and can show the shortlist only.
+The groups start on different days, so compare *Against Nifty*. A stock sent first and shortlisted later counts in both.
 
 ## Running it on a cloud VM
 
