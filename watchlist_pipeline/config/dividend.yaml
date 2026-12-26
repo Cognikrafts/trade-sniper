@@ -1,0 +1,104 @@
+# Dividend step (steps/dividend_picks.py): every rule in one place. Change a number, rerun, compare.
+
+data:
+  max_minutes: 10              # no new downloads after this: paper trading waits for the pipeline to finish
+  price_ttl_days: 45           # adjusted price history; the bhavcopy adds the days in between, a split refreshes it at once
+  # Company accounts: each day's run renews the oldest 1/10 of the stocks, so every stock is renewed once in 10 trading days
+  # without one slow morning for all of them.
+  accounts_refresh_trading_days: 10
+  # Most Tapetide calls one run may use (5 per stock not in the cache). What is really left today is checked first.
+  calls_non_trading_day: 2500  # weekends and NSE holidays: the watchlist pipeline is idle
+  calls_trading_day: 800       # leaves 1,700 for the pipeline (its busiest logged day was about 1,325)
+  # Where TAPETIDE_TOKEN is looked up when it is not in the environment (paths from watchlist_pipeline/)
+  token_files: [".env", "../../.env.txt"]
+
+# A stock is only worth Tapetide calls when its dividend history already passes these two.
+prefilter:
+  min_years_paid: 5            # unbroken yearly dividends
+  min_yield_pct: 2.0           # on the SAFE dividend (see README, "Dividend step"), not the headline one
+
+# Hard gates. Failing any one = REJECT, with the reason printed.
+gates:
+  min_market_cap_cr: 1000
+  max_payout_pct: 95           # 3-year share of profit paid out
+  min_fcf_cover: 1.0           # 3-year free cash flow / dividends (not for financials)
+  max_debt_equity: 1.5         # not for financials
+  max_debt_equity_utility: 3.0 # power / utilities carry regulated debt
+  min_roce_pct: 12             # 5-year average (non-financials)
+  min_roe_pct: 10              # 5-year average (financials)
+  max_profit_drop_pct: 30      # trailing 12-month profit vs the last full year
+  min_score_coverage: 0.7      # share of the score that must have data
+
+# 0-100 per metric, straight lines between the points, flat outside them.
+score:
+  weights: {income: 30, safety: 25, quality: 25, valuation: 20}
+  income:
+    yield_safe_pct:      [[1.5, 0], [3, 50], [5, 90], [7, 100]]
+    dps_cagr_5y_pct:     [[-5, 0], [0, 30], [8, 70], [15, 100]]
+    dividend_cuts_5y:    [[0, 100], [1, 60], [2, 20], [3, 0]]
+  safety:
+    payout_3y_pct:       [[20, 80], [35, 100], [60, 100], [80, 60], [100, 0]]
+    fcf_cover_3y:        [[0.8, 0], [1, 40], [1.5, 80], [2, 100]]
+    debt_equity:         [[0, 100], [0.5, 80], [1, 50], [2, 0]]
+    interest_cover:      [[1.5, 0], [4, 50], [10, 100]]
+  quality:
+    return_5y_pct:       [[8, 0], [15, 50], [25, 90], [35, 100]]     # ROCE, or ROE for financials
+    profit_cagr_5y_pct:  [[-5, 0], [0, 25], [8, 60], [15, 100]]
+    cfo_to_profit_5y:    [[0.5, 0], [0.8, 50], [1, 80], [1.2, 100]]
+  valuation:
+    yield_vs_own_median: [[0.7, 0], [1, 50], [1.3, 100]]             # >1 = yields more than it usually does
+    pe_vs_own_median:    [[0.6, 100], [1, 50], [1.4, 0]]             # <1 = cheaper than it usually is
+    pe_on_5y_avg_eps:    [[10, 100], [20, 60], [35, 10], [45, 0]]    # stops peak-profit cyclicals looking cheap
+
+signals:
+  buy_min_score: 60
+  # BUY ZONE and at most this far above the lowest close of the last 52 weeks = ACCUMULATE, the list that is sent and tracked.
+  # An entry preference, not a proven edge: see README, "Does the timing work?"
+  near_low_pct: 10
+  min_quality: 60              # ACCUMULATE also needs this on the quality part of the score (return on capital, profit growth, cash)
+  near_pct: 10                 # NEAR = price at most this far above buy_below
+  trap_return_6m_pct: -25      # fell this much AND profit is falling -> CAUTION instead of BUY ZONE
+  # Added after reviewing the first run (26 Dec 2026), both only ever make the list stricter:
+  deep_discount_pct: 40        # further than this under buy_below -> CAUTION: usually bad news, not a bargain
+  late_dividend_ratio: 0.8     # last 12 months under this share of the safe dividend -> CAUTION
+
+# The shortlist: stocks of both buy lists that pass these too (README, "The shortlist"). Priority must be `priority.high`.
+shortlist:
+  min_years_paid: 9            # unbroken; the dividend records start in 2018
+  max_payout_pct: 75
+  max_dividend_drop_pct: 20    # last 12 months against the 12 before, and against the same number of earlier payments
+  max_core: 6                  # core = the best one of each industry
+  max_reserves: 2              # reserve = passes as well, but its industry already has a core stock
+
+basket:
+  # Buying in parts (README, "The price plan"): equal parts at these distances under the 52-week high, never above buy_below.
+  # Fixed for a stock on the day it joins ACCUMULATE.
+  part_steps_pct: [15, 25, 35]
+  part_gap_days: 30            # at least this long between two parts of one stock
+  plan_days: 365               # then the plan ends; parts not reached stay in cash
+  max_stocks: 12
+  max_per_industry: 2
+  min_month_hits: 2            # a month counts when it paid in 2 of the last 3 years
+  cash_lag_days: 25            # typical wait from ex-date to money in the bank (estimate)
+
+# "Years until the dividend beats a fixed deposit": information only, no effect on score or signal (README, "Against a fixed deposit").
+fd:
+  rate_pct: 7                  # yearly FD interest. Change it to what your bank pays
+  max_growth_pct: 8            # dividend growth assumed: the stock's own 5-year rate, but never more than this
+  max_years: 40
+
+# Priority 0-100 = which stock first (README, "The priority equation"): Fundamentals x FD x Valuation x Market, each to the power below.
+# Multiplied, so a weak factor cannot hide behind a strong one. The part price decides when to buy, not how good the stock is.
+priority:
+  style: growth                # income = most dividends; growth = less weight on dividends, more on the company
+  weights:                     # each line adds up to 1
+    income: {fundamentals: 0.40, fd: 0.30, valuation: 0.15, market: 0.15}
+    growth: {fundamentals: 0.60, fd: 0.10, valuation: 0.15, market: 0.15}
+  market_worst_pct: 30         # Market factor = 0 when the stock's 6-month return is this many points behind the Nifty's, 100 when level
+  fd_years: 10                 # FD factor = dividends of this many years / FD interest of the same years, at most 100
+  floor: 10                    # a factor never counts as less than this
+  high: 75
+  medium: 60                   # under this = low: listed, but not part of the income plan
+
+# REITs / InvITs pay every quarter. Tapetide's company ratios do not describe them, so they are listed, not scored.
+trusts: [PGINVIT, INDIGRID, IRBINVIT, EMBASSY, MINDSPACE, BIRET, NXST]

@@ -9,6 +9,7 @@ import Portfolio from "./pages/Portfolio";
 import Settings from "./pages/Settings";
 import Paper from "./pages/Paper";
 import Ipo from "./pages/Ipo";
+import Dividends from "./pages/Dividends";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: "📊" },
@@ -16,6 +17,7 @@ const NAV = [
   { to: "/review", label: "Review", icon: "📝" },
   { to: "/paper", label: "Paper", icon: "🧪" },
   { to: "/ipo", label: "IPO", icon: "🏷️" },
+  { to: "/dividends", label: "Dividends", icon: "💰" },
   { to: "/portfolio", label: "Portfolio", icon: "💼" },
   { to: "/settings", label: "Settings", icon: "⚙️" },
 ];
@@ -53,6 +55,7 @@ export default function App() {
           <Route path="/review" element={<DailyReview />} />
           <Route path="/paper" element={<Paper />} />
           <Route path="/ipo" element={<Ipo />} />
+          <Route path="/dividends" element={<Dividends />} />
           <Route path="/portfolio" element={<Portfolio />} />
           <Route path="/settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" />} />

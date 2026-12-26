@@ -7,6 +7,7 @@
   paper_tick      every minute 09:15-15:29: the paper executor
   ipo_watch       every 5 min 14:00-15:55: IPOs that close today, once the 14:15 IPO refresh is in
   ipo_results     every 15 min 08:00-15:45: listing prices for the IPO tab
+  dividend_watch  every 5 min 07:00-15:55: the dividend message when one is due, and results for the Dividends tab
   paper_day_end   15:40: sync paper fills, close the day, ledger + outcomes
   eod             15:45: Kite sync, reports (weekly on Friday), then the day-done marker for the VM
   late            20:00: Kite safety sync
@@ -14,7 +15,7 @@
 import logging
 import os
 import time
-from datetime import date
+from datetime import date, datetime
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -164,6 +165,39 @@ def ipo_results():
         log.warning("ipo_results failed: %s", e)
 
 
+def dividend_watch():
+    """Send the dividend message once, save its picks, then bring every tracked pick up to date. The two markers are
+    separate: a database problem neither stops the message nor loses the picks, they are saved on the next round."""
+    from . import dividend_tracker as dt
+    try:
+        data, now = dt.load(), now_ist()
+        if not data:
+            return
+        day = date.fromisoformat(data["date"])
+        sent, saved = _marker("dividend_sent", day), _marker("dividend_saved", day)
+        if dt.is_due(data, now) and not os.path.exists(sent):
+            if telegram_bot.send(_dividend_text(dt, data)):
+                _touch("dividend_sent", day)
+        with SessionLocal() as db:
+            if os.path.exists(sent) and not os.path.exists(saved):
+                with open(sent) as f:
+                    dt.save(db, data, datetime.fromisoformat(f.read().strip()))
+                _touch("dividend_saved", day)
+            dt.update(db, data)
+    except Exception as e:
+        log.warning("dividend_watch failed: %s", e)
+
+
+def _dividend_text(dt, data) -> str:
+    try:
+        with SessionLocal() as db:
+            dt.update(db, data)
+            return dt.message(db, data)
+    except Exception as e:
+        log.error("dividend track record left out of the message: %s", e)
+        return dt.message(None, data)
+
+
 def paper_tick():
     from .paper import Executor
     if not openalgo_client.enabled():
@@ -255,6 +289,8 @@ def start():
         add(paper_day_end, CronTrigger(day_of_week=wd, hour=15, minute=40), id="paper_day_end")
     if settings.watchlist_dir:
         add(ipo_watch, CronTrigger(day_of_week=wd, hour="14-15", minute="*/5"), id="ipo_watch")
+        add(dividend_watch, CronTrigger(day_of_week=wd, hour="7-15", minute="*/5"), id="dividend_watch",
+            max_instances=1, coalesce=True)
         add(ipo_results, CronTrigger(day_of_week=wd, hour="8-15", minute="*/15"), id="ipo_results")
     _sched.start()
 
