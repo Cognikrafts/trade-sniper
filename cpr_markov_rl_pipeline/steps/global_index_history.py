@@ -36,11 +36,13 @@ from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
+import requests
 import yaml
 from playwright.sync_api import Error as PWError
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import net  # noqa: E402,F401
 from nse_index_history import Blocked, BrowserSession, check_block, rand_between  # noqa: E402
 
 log = logging.getLogger("global_history")
@@ -55,6 +57,12 @@ def setup_logging(root: Path):
     for h in (logging.FileHandler(root / "global_history.log", encoding="utf-8"), logging.StreamHandler()):
         h.setFormatter(fmt)
         log.addHandler(h)
+
+
+def year_is_final(f: Path, year: int) -> bool:
+    """A cached yearly download needs no refresh: it was saved at least 10 days after the year ended. (A file saved
+    during its own year lacks the last days, so it is fetched again in January.)"""
+    return f.exists() and datetime.fromtimestamp(f.stat().st_mtime) >= datetime(year + 1, 1, 11)
 
 
 def india_sessions(cfg, last: date) -> pd.DatetimeIndex:
@@ -139,51 +147,63 @@ def run(cfg, args):
     opens = india_sessions(cfg, end)
     t = cfg["timing"]
     rows, failed, ua = [], [], random.randrange(len(cfg["user_agents"]))
-    with sync_playwright() as p:
-        session = BrowserSession(p, cfg, args.headless)
-        page = None
-        try:
-            for n, (key, ic) in enumerate(todo.items()):
-                url = cfg["api"].format(market=ic["market"], symbol=quote(ic["symbol"]), frm=frm, to=to,
-                                        countback=cfg.get("countback", 4000), ccy=ic.get("ccy", ""))
-                for attempt in range(1, t["attempts"] + 1):
-                    try:
-                        if page is None:
-                            page = session.context(ua).new_page()
-                            resp = page.goto(cfg["warm_page"], wait_until="domcontentloaded", timeout=60000)
-                            check_block(page, resp)
-                            time.sleep(rand_between(t["settle_s"]))
-                        elif n:
-                            time.sleep(rand_between(t["api_gap_s"]))
-                        res = page.evaluate("""async u => { const r = await fetch(u);
-                                               return {status: r.status, text: await r.text()}; }""", url)
-                        if res["status"] in (401, 403, 429):
-                            raise Blocked(f"HTTP {res['status']}")
-                        j = json.loads(res["text"])
-                        if j.get("s") != "ok" or not j.get("t"):
-                            raise RuntimeError(f"no data: {res['text'][:120]}")
-                        df = to_frame(j, key, ic, opens, cfg.get("keep_live", False), cfg.get("drop_weekends", True))
-                        dropped = df.attrs.get("weekend_dropped", 0)
-                        df = df[df["date"] >= start.isoformat()]
-                        df.to_csv(root / f"{key}.csv", index=False)
-                        bad = int((~df["ohlc_ok"]).sum())
-                        log.info("[%s] %d bars %s .. %s%s%s", key, len(df), df["date"].iloc[0], df["date"].iloc[-1],
-                                 f", {bad} without high/low" if bad else "",
-                                 f", {dropped} weekend bars dropped" if dropped else "")
-                        rows.append(dict(key=key, name=ic["name"], symbol=ic["symbol"], region=ic["region"],
-                                         rows=len(df), first_date=df["date"].iloc[0], last_date=df["date"].iloc[-1],
-                                         bars_without_high_low=bad, weekend_bars_dropped=dropped, close_local=f"{ic['close']} {ic['tz']}",
-                                         note=ic.get("note", "")))
-                        break
-                    except (Blocked, RuntimeError, PWError, ValueError) as e:
-                        log.warning("[%s] attempt %d failed: %s", key, attempt, str(e).splitlines()[0])
+    plain = requests.Session()
+    plain.headers.update({"User-Agent": cfg["user_agents"][ua], "Referer": cfg["warm_page"]})
+    page = session = pw = None                              # the browser starts only when the plain request fails
+    try:
+        for n, (key, ic) in enumerate(todo.items()):
+            url = cfg["api"].format(market=ic["market"], symbol=quote(ic["symbol"]), frm=frm, to=to,
+                                    countback=cfg.get("countback", 4000), ccy=ic.get("ccy", ""))
+            for attempt in range(1, t["attempts"] + 1):
+                try:
+                    res = None
+                    if attempt == 1 or not net.browser_allowed():      # no browser needed as long as this works
+                        r = plain.get(url, timeout=30)
+                        if n:
+                            time.sleep(0.5)
+                        res = {"status": r.status_code, "text": r.text}
+                    elif page is None:
+                        if session is None:
+                            pw = sync_playwright().start()
+                            session = BrowserSession(pw, cfg, args.headless)
+                        page = session.context(ua).new_page()
+                        resp = page.goto(cfg["warm_page"], wait_until="domcontentloaded", timeout=60000)
+                        check_block(page, resp)
+                        time.sleep(rand_between(t["settle_s"]))
+                    elif n:
+                        time.sleep(rand_between(t["api_gap_s"]))
+                    res = res or page.evaluate("""async u => { const r = await fetch(u);
+                                           return {status: r.status, text: await r.text()}; }""", url)
+                    if res["status"] in (401, 403, 429):
+                        raise Blocked(f"HTTP {res['status']}")
+                    j = json.loads(res["text"])
+                    if j.get("s") != "ok" or not j.get("t"):
+                        raise RuntimeError(f"no data: {res['text'][:120]}")
+                    df = to_frame(j, key, ic, opens, cfg.get("keep_live", False), cfg.get("drop_weekends", True))
+                    dropped = df.attrs.get("weekend_dropped", 0)
+                    df = df[df["date"] >= start.isoformat()]
+                    df.to_csv(root / f"{key}.csv", index=False)
+                    bad = int((~df["ohlc_ok"]).sum())
+                    log.info("[%s] %d bars %s .. %s%s%s", key, len(df), df["date"].iloc[0], df["date"].iloc[-1],
+                             f", {bad} without high/low" if bad else "",
+                             f", {dropped} weekend bars dropped" if dropped else "")
+                    rows.append(dict(key=key, name=ic["name"], symbol=ic["symbol"], region=ic["region"],
+                                     rows=len(df), first_date=df["date"].iloc[0], last_date=df["date"].iloc[-1],
+                                     bars_without_high_low=bad, weekend_bars_dropped=dropped, close_local=f"{ic['close']} {ic['tz']}",
+                                     note=ic.get("note", "")))
+                    break
+                except (Blocked, RuntimeError, PWError, ValueError, requests.RequestException) as e:
+                    log.warning("[%s] attempt %d failed: %s", key, attempt, str(e).splitlines()[0])
+                    if session is not None:
                         session.close()
-                        page, ua = None, ua + 1
-                        time.sleep(min(60, 2 ** attempt * 3) + random.uniform(0, 3))
-                else:
-                    failed.append(key)
-        finally:
+                    page, ua = None, ua + 1
+                    time.sleep(min(60, 2 ** attempt * 3) + random.uniform(0, 3))
+            else:
+                failed.append(key)
+    finally:
+        if session is not None:
             session.close()
+            pw.stop()
     cat = root / "global_indices.csv"
     if rows:
         if cat.exists():                                    # keep catalog rows of indices not in this run
@@ -191,6 +211,8 @@ def run(cfg, args):
             rows = [r for r in old.to_dict("records") if r["key"] not in {x["key"] for x in rows}] + rows
         pd.DataFrame(rows).to_csv(cat, index=False)
     log.info("=== done: %d indices, failed: %s | catalog: %s ===", len(todo), failed or "none", cat)
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

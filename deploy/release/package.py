@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build the three VM code bundles from the files git tracks (stdlib only).
+"""Build the VM code bundles from the files git tracks (stdlib only).
 
     python deploy/release/package.py --out .build/release            # what CI runs on master
     python deploy/release/package.py --out .build/release --untracked  # local test: also new, not yet committed files
 
-Writes <out>/tradelog.zip, watchlist_pipeline.zip, vm.zip and manifest.json (commit, subject, date, sha256 per zip).
+Writes <out>/tradelog.zip, watchlist_pipeline.zip, cpr_markov_rl_pipeline.zip, vm.zip and manifest.json (commit, subject, date, sha256 per zip).
 
 Only files in git go in, so .env files, data/, .venv and node_modules can't leak (they are gitignored), and a
 few patterns are excluded on top as a safety net. The zips are reproducible: sorted entries, fixed timestamps,
@@ -27,6 +27,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BUNDLES = {
     "tradelog": ("tradelog", ["deploy/*", "data/*", "*/uploads/*", "*/test_uploads/*"]),
     "watchlist_pipeline": ("watchlist_pipeline", ["data/*", "*.log"]),
+    "cpr_markov_rl_pipeline": ("cpr_markov_rl_pipeline", ["data/*", "tests/*", "*.log"]),
     "vm": ("deploy/vm", []),
 }
 NEVER = [".env", "*.env", "*/.env", "*.pem", "*.key", "credentials*.json", "service-account*.json", "tskey.txt",

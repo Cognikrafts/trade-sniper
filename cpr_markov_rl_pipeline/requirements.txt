@@ -1,0 +1,13 @@
+# Exact versions: the study's results and the live list were made and compared with these.
+pandas==3.1.2
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.10.0
+hmmlearn==0.3.3
+pyarrow==26.0.1
+openpyxl==3.1.5
+PyYAML==6.0.4
+requests==2.34.2
+playwright==1.66.0           # only used with a browser on the PC; the steps import it
+google-cloud-storage==3.18.1
+tzdata                       # time-zone database for Windows / slim containers

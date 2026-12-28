@@ -29,6 +29,9 @@ import pandas as pd
 import requests
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import net  # noqa: E402,F401
+
 log = logging.getLogger("nse_symbols")
 HERE = Path(__file__).resolve().parents[1]
 

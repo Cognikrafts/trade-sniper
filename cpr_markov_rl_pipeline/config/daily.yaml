@@ -1,0 +1,67 @@
+# steps/daily_update.py: the morning data refresh. Paths are relative to the cpr_markov_rl_pipeline folder.
+status_dir: "data/daily"                                   # status.json, status.md, logs/
+market_data: "../watchlist_pipeline/data/market_data"      # bhavcopies and the NSE holiday list
+watchlist_bucket: "trade-sniper-watchlist-data"            # read only; env WATCHLIST_GCS_BUCKET wins. null = local only
+headless: true                                             # try the browser steps hidden first; a retry shows Chrome
+retry_wait_s: 60                                           # pause before a failed step's second and last try
+nse_ready_hour: 20                                         # IST hour from which today's NSE data is expected
+events_max_age_days: 7                                     # RBI / Fed / Budget dates change rarely
+members_max_age_days: 7                                    # rebuild the Nifty 500 list this often (and on change days)
+
+
+# Google Cloud Storage (steps/cloud.py). Patterns are paths under data/; * also crosses folders.
+storage:
+  mode: "local"                          # local | gcs                 env CPR_STORAGE_MODE (the VM sets gcs)
+  bucket: "trade-sniper-watchlist-data"  # the watchlist's bucket      env CPR_GCS_BUCKET
+  prefix: "cpr"                          # this pipeline's folder in it    env CPR_GCS_PREFIX
+  seed_file: "market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv"   # there = data was seeded
+  state:                                 # what the VM keeps in the bucket (about 45 MB)
+    - "market_context/*"
+    - "model/regimes_*"
+    - "model/HOLDOUT_USED.json"
+    - "recommendations/*"
+    - "daily/*"
+    - "inbox_taken.json"
+  skip:                                  # raw downloads that only a rebuild from scratch needs, and leftovers
+    - "market_context/corporate/raw/*"
+    - "market_context/corporate/board_meetings.csv"
+    - "market_context/corporate/event_calendar.csv"
+    - "market_context/corporate/financial_results.csv"
+    - "market_context/corporate/integrated_results.csv"
+    - "market_context/index_history/raw/*"
+    - "market_context/universe/raw/*"
+    - "*.tmp"
+    - "*.lock"
+    - "*/watchlist_run.json"
+  inbox:                                 # what the PC sends: sources that may refuse a cloud machine
+    - "market_context/corporate/results_meetings.csv"
+    - "market_context/corporate/results_dates.csv"
+    - "market_context/corporate/corporate_actions.csv"
+    - "market_context/universe/members_nifty500.csv"
+    - "market_context/FII_DII/fii_dii_daily.csv"
+    - "market_context/global_indices/*.csv"
+    - "market_context/investing/*.csv"
+    - "market_context/rates/us_treasury_yields.csv"
+    - "market_context/macro_events/macro_events.csv"
+
+# Freshness checks. day: nse = must reach the last NSE session; world = the last weekday before today (one day late
+# is only a warning: that market may have had a holiday). required: false = reported, but does not block READY.
+checks:
+  prices:       {file: "data/prices/summary.json", day: nse, required: true}
+  nifty_50:     {file: "data/market_context/index_history/indices_eligible_in_derivatives/nifty_50.csv", day: nse, required: true}
+  india_vix:    {file: "data/market_context/india_vix/india_vix/india_vix.csv", day: nse, required: true}
+  fii_dii:      {file: "data/market_context/FII_DII/fii_dii_daily.csv", day: nse, required: true}
+  sp500:        {file: "data/market_context/global_indices/sp500.csv", day: world, required: true}
+  brent:        {file: "data/market_context/investing/brent.csv", day: world, required: true}
+  usd_inr:      {file: "data/market_context/investing/usd_inr.csv", day: world, required: true}
+  nasdaq:       {file: "data/market_context/global_indices/nasdaq.csv", day: world, required: false}
+  nikkei:       {file: "data/market_context/global_indices/nikkei.csv", day: world, required: false}
+  hang_seng:    {file: "data/market_context/global_indices/hang_seng.csv", day: world, required: false}
+  gift_nifty:   {file: "data/market_context/investing/gift_nifty.csv", day: world, required: false}
+  dollar_index: {file: "data/market_context/investing/dxy.csv", day: world, required: false}
+  us_10y:       {file: "data/market_context/rates/us_treasury_yields.csv", day: world, required: false}
+  # lists without a daily date: the file must have been rebuilt within max_age_days
+  # results meetings and corporate actions: the website copy, continued by NSE's evening bulletins
+  corporate:     {file: "data/market_context/corporate/results_meetings.csv", day: nse, required: true}
+  events:        {file: "data/market_context/macro_events/macro_events.csv", max_age_days: 8, required: true}
+  nifty500_list: {file: "data/market_context/universe/members_nifty500.csv", max_age_days: 8, required: true}

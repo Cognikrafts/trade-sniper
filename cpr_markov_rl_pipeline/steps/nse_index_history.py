@@ -20,6 +20,7 @@ Usage (from the cpr_markov_rl_pipeline folder):
     python steps/nse_index_history.py                            # download everything in the config
     python steps/nse_index_history.py --only "NIFTY 50" "NIFTY BANK"
     python steps/nse_index_history.py --years 1 --only "NIFTY 50"   # quick test
+    python steps/nse_index_history.py --update                   # daily: only the days since each file's last date
     python steps/nse_index_history.py --merge-only               # rebuild the per-index files from raw/
     python steps/nse_index_history.py --force                    # re-download windows already saved
     python steps/nse_index_history.py --config config/vix_history.yaml   # India VIX (same feed style, own page)
@@ -280,6 +281,17 @@ def merge_index(root: Path, group: str, index: str, wins) -> dict:
                chunks_ok=ok, chunks_empty=empty)
     if not frames:
         return row
+    df = clean(frames, index)
+    out = root / slug(group) / f"{slug(index)}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out, index=False)
+    row.update(file=str(out.relative_to(root)).replace("\\", "/"), rows=len(df),
+               first_date=df["date"].iloc[0], last_date=df["date"].iloc[-1])
+    return row
+
+
+def clean(frames: list, index: str) -> pd.DataFrame:
+    """NSE's raw rows -> the per-index file layout, one row per date."""
     df = pd.concat(frames, ignore_index=True)
     df = df[[c for c in COLS if c in df.columns]].rename(columns=COLS)
     df["date"] = pd.to_datetime(df["date"], format="%d-%b-%Y", errors="coerce")
@@ -289,12 +301,36 @@ def merge_index(root: Path, group: str, index: str, wins) -> dict:
             df[c] = pd.to_numeric(df[c], errors="coerce")
     df["index"] = index
     df["date"] = df["date"].dt.strftime("%Y-%m-%d")
-    out = root / slug(group) / f"{slug(index)}.csv"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(out, index=False)
-    row.update(file=str(out.relative_to(root)).replace("\\", "/"), rows=len(df),
-               first_date=df["date"].iloc[0], last_date=df["date"].iloc[-1])
-    return row
+    return df
+
+
+# =============================================================== daily update: only the days a file is missing
+def update_ranges(last: date, end: date, size: int):
+    """From the 1st of the last saved day's month to `end`. The month start keeps the raw file name's first date
+    fixed, so each day's download replaces the previous one instead of adding a file."""
+    return chunks(last.replace(day=1), end, size)
+
+
+def save_update(root: Path, index: str, frm: date, to: date, df: pd.DataFrame) -> Path:
+    f = raw_path(root, index, frm, to)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(f, index=False)
+    for old in f.parent.glob(f"{frm:%Y%m%d}_*.csv"):           # an earlier, shorter copy of the same range
+        if old.stem.split("_")[1] < f"{to:%Y%m%d}":
+            old.unlink()
+    return f
+
+
+def append_update(out: Path, index: str, frames: list) -> pd.DataFrame:
+    """Add new rows to a per-index file. Saved history is never dropped; a re-sent day takes NSE's latest figures."""
+    df = pd.read_csv(out)
+    if frames:
+        df = pd.concat([df, clean(frames, index)], ignore_index=True)
+        df = df.drop_duplicates("date", keep="last").sort_values("date")
+        tmp = out.with_suffix(".tmp")
+        df.to_csv(tmp, index=False)
+        tmp.replace(out)
+    return df
 
 
 def write_catalog(root: Path, rows):
@@ -371,11 +407,17 @@ def run(cfg, args):
             cap, size = int(cfg.get("row_cap", 70)), int(cfg.get("chunk_days", 90))
             for n_ix, (g, ix) in enumerate(todo, 1):
                 fetched = 0
-                queue = [c for w in reversed(wins) for c in chunks(w[0], w[1], size)]   # oldest first
+                done_file, new = root / slug(g) / f"{slug(ix)}.csv", []
+                if args.update and not done_file.exists():
+                    log.warning("%s has no history file yet: run without --update once to get it", ix)
+                    continue
+                queue = update_ranges(date.fromisoformat(pd.read_csv(done_file, usecols=["date"])["date"].max()),
+                                      end, size) if args.update else [
+                    c for w in reversed(wins) for c in chunks(w[0], w[1], size)]   # oldest first
                 while queue:
                     frm, to = queue.pop(0)
                     f = raw_path(root, ix, frm, to)
-                    if f.exists() and not args.force:
+                    if f.exists() and not args.force and not args.update:
                         continue
                     if fetched:
                         time.sleep(rand_between(t["api_gap_s"]))
@@ -390,7 +432,12 @@ def run(cfg, args):
                                 break
                             f.parent.mkdir(parents=True, exist_ok=True)
                             df = pd.DataFrame(data)
-                            df.to_csv(f, index=False) if len(df) else f.write_text("", encoding="utf-8")
+                            if args.update:
+                                if len(df):
+                                    save_update(root, ix, frm, to, df)
+                                    new.append(df)
+                            else:
+                                df.to_csv(f, index=False) if len(df) else f.write_text("", encoding="utf-8")
                             status = "ok" if len(df) else "empty"
                             log.info("[%d/%d] %s %s..%s: %d rows", n_ix, len(todo), ix, frm, to, len(df))
                             mw.writerow([datetime.now().isoformat(timespec="seconds"), g, ix, frm, to, len(df),
@@ -406,9 +453,14 @@ def run(cfg, args):
                         mw.writerow([datetime.now().isoformat(timespec="seconds"), g, ix, frm, to, 0, "failed",
                                      msg])
                     mf.flush()
-                rows.append(merge_index(root, g, ix, wins))
+                if args.update:
+                    df = append_update(done_file, ix, new)
+                    rows.append(dict(group=g, index=ix, file=str(done_file.relative_to(root)).replace("\\", "/"),
+                                     rows=len(df), first_date=df["date"].iloc[0], last_date=df["date"].iloc[-1]))
+                else:
+                    rows.append(merge_index(root, g, ix, wins))
                 if fetched:
-                    time.sleep(rand_between(t["index_pause_s"]))
+                    time.sleep(rand_between(t["api_gap_s"] if args.update else t["index_pause_s"]))
         finally:
             session.close()
             mf.close()
@@ -421,6 +473,8 @@ def run(cfg, args):
                 write_catalog(root, rows)
     log.info("=== done: %d indices, failed windows: %s | catalog: %s ===", len(rows), failed or "none",
              catalog_file)
+    if args.update and failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
@@ -431,6 +485,7 @@ if __name__ == "__main__":
     ap.add_argument("--years", type=int, help="years back (default: from the config)")
     ap.add_argument("--end", help="last date YYYY-MM-DD (default: config end_date, else today)")
     ap.add_argument("--list", action="store_true", help="show groups and date windows, then exit")
+    ap.add_argument("--update", action="store_true", help="only add the days since each saved file's last date")
     ap.add_argument("--merge-only", action="store_true", help="rebuild the per-index files from raw/ only")
     ap.add_argument("--force", action="store_true", help="re-download windows already saved")
     ap.add_argument("--headless", action="store_true", help="hide the browser (more likely to be blocked)")

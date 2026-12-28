@@ -54,13 +54,18 @@ import argparse
 import glob
 import json
 import logging
+import os
 import re
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from nse_archive import later_actions  # noqa: E402
 
 log = logging.getLogger("price_adjust")
 HERE = Path(__file__).resolve().parents[1]
@@ -180,6 +185,10 @@ def load_actions(cfg, canon: Canon) -> pd.DataFrame:
     ca = ca[ca["series"].str.strip().isin(cfg["action_series"])]
     ca["ex_date"] = pd.to_datetime(ca["exDate"].str.strip(), format="%d-%b-%Y", errors="coerce")
     ca = ca.dropna(subset=["ex_date"])
+    ca["symbol"] = ca["symbol"].str.strip()
+    # price-changing ones published since the website copy was fetched (NSE's daily bulletin)
+    late = later_actions((HERE / cfg["corporate_actions"]).parent, ca[[bool(classify(s)) for s in ca["subject"]]])
+    ca = pd.concat([ca, late], ignore_index=True) if len(late) else ca
     rows = []
     for sym, ex, subj, isin, fv in zip(ca["symbol"].str.strip(), ca["ex_date"], ca["subject"], ca["isin"],
                                        pd.to_numeric(ca["faceVal"], errors="coerce")):
@@ -361,32 +370,71 @@ def review(m: pd.DataFrame, f: pd.DataFrame, cfg) -> pd.DataFrame:
                 "reason"]].sort_values(["reason", "date"])
 
 
+def in_effect(acts: pd.DataFrame, last: pd.Timestamp) -> pd.DataFrame:
+    """Only actions whose ex-date has traded. NSE announces splits weeks ahead: applied early, one would put the
+    stock's current levels (CPR, entry, stop) at a fraction of the price it still trades at."""
+    ahead = acts["ex_date"] > last
+    if ahead.any():
+        log.info("%d announced actions have a later ex-date than %s: not applied yet", ahead.sum(), last.date())
+    return acts[~ahead]
+
+
+def write_year(part: pd.DataFrame, out: Path):
+    tmp = out.with_name(out.name + ".tmp")
+    part.to_csv(tmp, index=False, date_format="%Y-%m-%d", float_format="%.6g",
+                compression={"method": "gzip", "compresslevel": 4})     # the default, 9, takes 1.7x as long
+    tmp.replace(out)                                    # a stopped run never leaves half a file
+
+
+def write_years(m: pd.DataFrame, root: Path):
+    """eq_daily_<year>.csv.gz for the years whose rows changed since they were last written: on most days only the
+    newest. Compressing is the slow part, so a PC with cores to spare does four at a time (each holds a copy)."""
+    state = root / "written.json"
+    old = json.loads(state.read_text(encoding="utf-8")) if state.exists() else {}
+    new, jobs = {}, []
+    ex = ProcessPoolExecutor(4) if (os.cpu_count() or 1) >= 8 and sys.platform == "win32" else None
+    try:
+        for y, part in m.groupby(m["date"].dt.year):
+            out = root / f"eq_daily_{y}.csv.gz"
+            new[str(y)] = f"{len(part)}-{int(pd.util.hash_pandas_object(part, index=False).sum())}"
+            if old.get(str(y)) == new[str(y)] and out.exists():
+                continue
+            log.info("%s: %d rows, %d symbols", out.name, len(part), part["symbol"].nunique())
+            jobs.append(ex.submit(write_year, part, out)) if ex else write_year(part, out)
+        for j in jobs:
+            j.result()
+    finally:
+        if ex:
+            ex.shutdown()
+    state.write_text(json.dumps(new, indent=1), encoding="utf-8")
+
+
 def run(cfg, args):
     root = (HERE / cfg["root"]).resolve()
     setup_logging(root)
     canon = Canon(renames(cfg))
     px = load_bhavcopy(cfg)
     px["symbol"] = canon.frame(px["traded_symbol"], px["date"])
+    for c in ("traded_symbol", "series", "isin"):       # only carried along from here on: a third of the memory
+        px[c] = px[c].astype("category")
     dup = px.duplicated(["symbol", "date"], keep=False)
     if dup.any():
         log.warning("%d rows share a symbol and date after renaming (kept the one with more volume): %s",
                     dup.sum(), sorted(px.loc[dup, "symbol"].unique())[:10])
         px = px.sort_values("volume").drop_duplicates(["symbol", "date"], keep="last")
-    acts = load_actions(cfg, canon)
+    acts = in_effect(load_actions(cfg, canon), px["date"].max())
     f, skipped = build_factors(acts, px, cfg)
     f.to_csv(root / "adjustment_factors.csv", index=False, float_format="%.6g")
     skipped.to_csv(root / "actions_skipped.csv", index=False, float_format="%.6g")
     log.info("factors: %d applied %s | skipped %d %s", len(f), f["check"].value_counts().to_dict(), len(skipped),
              skipped["reason"].value_counts().to_dict())
     m = apply(px, f)
+    del px
     cols = ["date", "symbol", "traded_symbol", "isin", "series", "open", "high", "low", "close", "prev_close_nse",
             "volume", "value", "trades", "adj_factor", "adj_open", "adj_high", "adj_low", "adj_close", "adj_volume",
             "ret", "gap_days"]
     m = m[cols]
-    for y, part in m.groupby(m["date"].dt.year):
-        part.to_csv(root / f"eq_daily_{y}.csv.gz", index=False, date_format="%Y-%m-%d", float_format="%.6g",
-                    compression="gzip")
-        log.info("eq_daily_%s.csv.gz: %d rows, %d symbols", y, len(part), part["symbol"].nunique())
+    write_years(m, root)
     rv = review(m, f, cfg)
     rv.to_csv(root / "dq04_review.csv", index=False, date_format="%Y-%m-%d", float_format="%.6g")
     summary = dict(rows=len(m), symbols=int(m["symbol"].nunique()), first=str(m["date"].min().date()),

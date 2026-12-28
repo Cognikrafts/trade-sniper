@@ -1,0 +1,24 @@
+# cprml/recommend.py and steps/morning_run.py: the CPR recommendation list. Paths are relative to this pipeline's folder.
+# The trading rules themselves (levels, stops, costs, sizing: 10 lakh capital, 1% risk) stay in strategy.yaml +
+# strategy_weekly.yaml, the same files the backtest uses.
+overlay: "config/strategy_weekly.yaml"        # weekly CPR = swing trades, new orders on the week's first session
+out_dir: "data/recommendations"               # cpr_latest.*, one folder per list, paper_log.csv
+hmm_dir: "data/recommendations/hmm"           # one regime model per quarter, fitted once and then reused
+
+# Variant B's settings as locked for the final holdout (data/model/HOLDOUT_USED.json). Not tuned again: loosening them
+# to get more trades would be fitting to the past.
+rules: {scope: all_states, min_ev_R: 0.0, min_p_t1: 0.35, skip_regimes: []}
+# What the market mood does: none | skip_risk_off | half_risk_off | risk_on_only | skip_negative.
+# none = what phase 3 chose in its latest fold; the mood is shown either way.
+mood_action: none
+
+freeze_time: "09:15"                          # a list is never changed after the open of its first session
+watch_rows: 10                                # nearest setups that did not qualify, listed with the reason
+news_days: 4                                  # show the stock's newest headline when it is at most this old
+
+# NSE price steps by price band: [price up to, step]
+ticks: [[250, 0.01], [1000, 0.05], [5000, 0.10], [10000, 0.50], [20000, 1.00], [1.0e+12, 5.00]]
+
+# steps/morning_run.py
+wait_until: "08:05"                           # stop waiting for the watchlist at this time and go on without it
+wait_poll_s: 20

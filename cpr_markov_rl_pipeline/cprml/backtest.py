@@ -64,7 +64,14 @@ def candidates(cfg: dict, feats: pd.DataFrame | None = None, refresh: bool = Fal
     out = C.path(cfg, "model_dir") / f"candidates_{key}.parquet"
     if out.exists() and not refresh:
         return pd.read_parquet(out)
-    df = features(cfg) if feats is None else feats
+    cand = simulate_candidates(cfg, features(cfg) if feats is None else feats)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cand.to_parquet(out, index=False)
+    return cand
+
+
+def simulate_candidates(cfg: dict, df: pd.DataFrame) -> pd.DataFrame:
+    """The candidate table of a feature panel, without touching the cache (the live list uses this directly)."""
     lv_cfg = cfg["levels"]
     window, hold = lv_cfg.get("entry_window_days", 1), lv_cfg["max_hold_days"]
     K = window + hold - 1
@@ -89,10 +96,7 @@ def candidates(cfg: dict, feats: pd.DataFrame | None = None, refresh: bool = Fal
         sub = finish(sub, cfg)
         parts.append(sub)
         log.info("candidates %s: %d rows, filled %d", et, len(sub), int((sub["status"] == sim.FILLED).sum()))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    cand = pd.concat(parts, ignore_index=True)
-    cand.to_parquet(out, index=False)
-    return cand
+    return pd.concat(parts, ignore_index=True)
 
 
 def finish(sub: pd.DataFrame, cfg: dict, size_mult=1.0, stress: float | None = None) -> pd.DataFrame:

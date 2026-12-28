@@ -27,7 +27,7 @@ import requests
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from global_index_history import india_sessions  # noqa: E402
+from global_index_history import india_sessions, year_is_final  # noqa: E402
 
 log = logging.getLogger("us_treasury")
 HERE = Path(__file__).resolve().parents[1]
@@ -56,7 +56,7 @@ def run(cfg, args):
     sess.headers["User-Agent"] = cfg["user_agent"]
     for n, y in enumerate(years):
         f = root / "raw" / f"us_treasury_{y}.csv"
-        if f.exists() and y < end.year and not args.force:
+        if year_is_final(f, y) and not args.force:
             continue
         if n:
             time.sleep(random.uniform(*cfg["gap_s"]))

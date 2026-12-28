@@ -1,0 +1,13 @@
+[Unit]
+Description=CPR recommendation list (paper), after the watchlist pipeline
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/stack/vm/scripts/run-cpr.sh
+# it waits for the watchlist first (up to 4 h when that is still running), then has 45 minutes at most
+TimeoutStartSec=6h
+# however it ends, no CPR container stays behind
+ExecStopPost=-/usr/bin/docker rm -f cpr-run
+Nice=10

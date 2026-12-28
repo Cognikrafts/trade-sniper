@@ -45,6 +45,9 @@ import pandas as pd
 import requests
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import net  # noqa: E402,F401
+
 log = logging.getLogger("nifty_universe")
 HERE = Path(__file__).resolve().parents[1]
 MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
@@ -106,7 +109,7 @@ def pdf_text(cfg, pdf: Path) -> str:
     return txt.read_text(encoding="utf-8", errors="replace") if txt.exists() else ""
 
 
-def fetch(cfg, root, net: Net, which):
+def fetch(cfg, root, net: Net, which, archive=True):
     press = root / "raw" / "press"
     press.mkdir(parents=True, exist_ok=True)
     ann = list_announcements(cfg, root)
@@ -143,7 +146,7 @@ def fetch(cfg, root, net: Net, which):
         if r is not None and r.status_code == 200 and "Symbol" in r.text[:300]:
             (adir / f"{date.today():%Y%m%d}_current.csv").write_text(r.text, encoding="utf-8")
         seen = {p.read_bytes() for p in adir.glob("*.csv")}
-        for u in ic["archived"]:
+        for u in ic["archived"] if archive else []:
             r = net.get(cfg["wayback_cdx"].format(url=u), gap="wayback_gap_s")
             try:
                 snaps = json.loads(r.text)[1:] if r is not None else []
@@ -429,7 +432,7 @@ def run(cfg, args):
         log.addHandler(h)
     which = args.only or list(cfg["indices"])
     if not args.build_only:
-        fetch(cfg, root, Net(cfg), which)
+        fetch(cfg, root, Net(cfg), which, archive=not args.no_archive)
     sd = HERE / cfg["symbols_dir"]
     known, sym_map = set(), {}
     if (sd / "listing_history.csv").exists():
@@ -454,5 +457,6 @@ if __name__ == "__main__":
     ap.add_argument("--config", default=str(HERE / "config" / "universe.yaml"))
     ap.add_argument("--only", nargs="+")
     ap.add_argument("--build-only", action="store_true")
+    ap.add_argument("--no-archive", action="store_true", help="skip the Wayback Machine (old copies): daily use")
     a = ap.parse_args()
     run(yaml.safe_load(open(a.config, encoding="utf-8")), a)

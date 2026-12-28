@@ -1,0 +1,24 @@
+# The CPR list (paper trading only), after the watchlist. Run by stack-cpr.service (scripts/run-cpr.sh).
+# A project of its own: nothing in here can stop the stack in docker-compose.yml from starting, and the container
+# is not on the stack's network, so it cannot reach Postgres, tradelog or OpenAlgo.
+# Own folder on the disk and own folder cpr/ in the bucket; the watchlist's data is read from the bucket.
+name: cpr
+
+services:
+  cpr:
+    build:
+      context: /opt/stack/cpr_markov_rl_pipeline
+      additional_contexts:
+        watchlist: /opt/stack/watchlist_pipeline
+    environment:
+      CPR_STORAGE_MODE: gcs
+      CPR_GCS_BUCKET: ${WATCHLIST_GCS_BUCKET:?set by the startup script}
+      WATCHLIST_GCS_BUCKET: ${WATCHLIST_GCS_BUCKET}
+      TZ: Asia/Kolkata
+    cpu_shares: 256        # everything else on the VM goes first
+    mem_limit: 3500m       # needs about 2.6 GB
+    memswap_limit: 3500m   # = no swap: it stops instead of slowing the VM down
+    oom_score_adj: 1000    # when the VM itself runs out of memory, this is what the kernel stops, not Postgres or OpenAlgo
+    volumes:
+      - /srv/data/cpr/data:/work/cpr_markov_rl_pipeline/data
+      - /srv/data/cpr/market_data:/work/watchlist_pipeline/data/market_data

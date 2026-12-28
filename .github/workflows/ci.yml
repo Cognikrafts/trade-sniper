@@ -59,3 +59,24 @@ jobs:
 
       - name: build the release bundles (dry run)
         run: python deploy/release/package.py --out "$RUNNER_TEMP/release"
+
+  # Research, paper only: a failure here is shown, but never holds back a release of the watchlist or tradelog.
+  cpr:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13" # as in cpr_markov_rl_pipeline/Dockerfile
+          cache: pip
+          cache-dependency-path: cpr_markov_rl_pipeline/requirements.txt
+
+      - name: CPR pipeline tests (no market data needed)
+        working-directory: cpr_markov_rl_pipeline
+        run: |
+          python -m compileall -q .
+          pip install -r requirements.txt pytest
+          python -m pytest -q

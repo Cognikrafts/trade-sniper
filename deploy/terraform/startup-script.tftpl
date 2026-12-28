@@ -73,7 +73,7 @@ if [ ! -f /swapfile ]; then # headroom for the pipeline (Chromium) and the front
 fi
 swapon -a || true
 
-# ---- 3. code release -> /opt/stack/{tradelog,watchlist_pipeline,vm} ----------
+# ---- 3. code release -> /opt/stack/{tradelog,watchlist_pipeline,cpr_markov_rl_pipeline,vm} ----------
 # releases/current names the commit; its zips are in releases/<commit>/. Read once per boot: a release
 # published during the day goes live at the next morning's boot. Rollback = point "current" at an older one.
 RELEASES=${releases_uri}
@@ -128,6 +128,10 @@ if [ "$REL" != "$OLD_REL" ]; then
   deploy_bundle "$RELEASES/$REL/tradelog.zip" tradelog --exclude=/data --exclude=/.env
   deploy_bundle "$RELEASES/$REL/watchlist_pipeline.zip" watchlist_pipeline
   deploy_bundle "$RELEASES/$REL/vm.zip" vm --exclude='*.env' --exclude=/.env
+  # releases from before the CPR pipeline do not have it (a rollback to one keeps the VM's copy, its timer goes off)
+  if gcloud storage ls "$RELEASES/$REL/cpr_markov_rl_pipeline.zip" >/dev/null 2>&1; then
+    deploy_bundle "$RELEASES/$REL/cpr_markov_rl_pipeline.zip" cpr_markov_rl_pipeline
+  fi
   if [ -n "$DEPLOY_FAILED" ]; then
     note "⚠️ release $(echo $REL | cut -c1-7) only partly deployed; it is retried at the next boot"
   else
@@ -304,6 +308,13 @@ OnCalendar=Mon..Fri *-*-* ${ready_check_time}:00 ${timezone}
 EOF
 systemctl daemon-reload
 systemctl enable --now stack-pipeline.timer stack-day-end.timer stack-ready.timer stack-watchdog.timer
+if [ -f $VM/systemd/stack-cpr.timer ] && [ -d $STACK/cpr_markov_rl_pipeline ]; then # CPR list, after the pipeline
+  cp $VM/systemd/stack-cpr.service $VM/systemd/stack-cpr.timer /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now stack-cpr.timer
+else
+  systemctl disable --now stack-cpr.timer 2>/dev/null
+fi
 systemctl enable stack-agent.service
 systemctl restart stack-agent.service
 
@@ -328,6 +339,9 @@ if [ ! -f $STATE_DIR/plan_ready_$(today) ] && [[ "$NOW" > "${pipeline_time}" ]] 
   && ! systemctl is-active --quiet stack-pipeline.service; then
   note "booted at $NOW, after the ${pipeline_time} pipeline time: started the pipeline now"
   systemctl start --no-block stack-pipeline.service
+fi
+if [[ "$NOW" > "07:10" ]] && [[ "$NOW" < "14:30" ]] && systemctl is-enabled --quiet stack-cpr.timer 2>/dev/null; then
+  systemctl start --no-block stack-cpr.service # it waits for the pipeline, and does nothing when today's list is made
 fi
 
 # ---- 10. "VM up" report ----------------------------------------------------------------------

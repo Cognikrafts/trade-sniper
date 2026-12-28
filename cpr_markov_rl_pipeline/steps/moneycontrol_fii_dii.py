@@ -32,7 +32,7 @@ import requests
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from global_index_history import IST, nse_session_opens  # noqa: E402
+from global_index_history import IST, nse_session_opens, year_is_final  # noqa: E402
 
 log = logging.getLogger("fii_dii")
 HERE = Path(__file__).resolve().parents[1]
@@ -105,7 +105,7 @@ def decode(blob: bytes) -> pd.DataFrame:
 # ---------------------------------------------------------------- download
 def fetch_year(cfg, sess, raw: Path, year: int) -> pd.DataFrame:
     f = raw / f"fii_dii_{year}.bin"
-    if f.exists() and year < date.today().year:
+    if year_is_final(f, year):
         return decode(f.read_bytes())
     url = cfg["api"].format(start=f"{year}-01-01", end=f"{year}-12-31")
     for attempt in range(1, 4):
@@ -113,12 +113,17 @@ def fetch_year(cfg, sess, raw: Path, year: int) -> pd.DataFrame:
             r = sess.get(url, timeout=60)
             r.raise_for_status()
             df = decode(r.content)
+            if df.empty and f.exists():
+                raise ValueError("empty reply")          # never replace saved data with nothing
             f.write_bytes(r.content)
             time.sleep(random.uniform(*cfg["gap_s"]))
             return df
         except (requests.RequestException, RuntimeError, ValueError) as e:
             log.warning("%d: attempt %d failed: %s", year, attempt, e)
             time.sleep(5 * attempt)
+    if (date.today() - date(year, 1, 1)).days <= 10 and not f.exists():
+        log.warning("%d: nothing published yet", year)
+        return pd.DataFrame(columns=list(FIELDS.values()))
     raise RuntimeError(f"{year}: no data after 3 attempts")
 
 
@@ -160,7 +165,7 @@ def run(cfg, args):
         df = fetch_year(cfg, sess, raw, y)
         log.info("%d: %d days%s", y, len(df), f" ({df['date'].min().date()} .. {df['date'].max().date()})" if len(df) else "")
         frames.append(df)
-    mc = pd.concat(frames).drop_duplicates("date", keep="last").sort_values("date").reset_index(drop=True)
+    mc = pd.concat([x for x in frames if len(x)]).drop_duplicates("date", keep="last").sort_values("date").reset_index(drop=True)
     bad = mc[["fii_net", "dii_net"]].isna().any(axis=1)
     if bad.any():
         log.warning("%d days without a net figure dropped: %s", bad.sum(), list(mc.loc[bad, "date"].dt.date)[:10])

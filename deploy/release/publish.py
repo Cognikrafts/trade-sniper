@@ -5,7 +5,7 @@
     python deploy/release/publish.py --bucket <deploy bucket> --rollback <commit>
     python deploy/release/publish.py --bucket <deploy bucket> --list
 
-Layout:  gs://<bucket>/releases/<commit>/{tradelog,watchlist_pipeline,vm}.zip + manifest.json
+Layout:  gs://<bucket>/releases/<commit>/{tradelog,watchlist_pipeline,cpr_markov_rl_pipeline,vm}.zip + manifest.json
          gs://<bucket>/releases/current   one line: the commit the VM deploys at its next boot
 
 The pointer is written last, so a half-finished upload never goes live. The VM only reads the pointer at boot

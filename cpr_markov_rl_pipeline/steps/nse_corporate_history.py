@@ -22,6 +22,7 @@ Outputs (root = data/market_context/corporate):
                                    first filing day), when that meeting date was announced (for backtests: an
                                    event counts only after the market knew of it), first / last filing time (old
                                    feed or Integrated Filing), consolidated / standalone filed
+    results_meetings.csv           symbol, meeting_date, announced: every results meeting, also the ones to come
     manifest.csv / corporate_history.log
 
 Safe to re-run: windows already saved are skipped, except windows that end within refresh_days of today (still
@@ -35,6 +36,7 @@ import random
 import sys
 import time
 from datetime import date, datetime, timedelta
+from io import StringIO
 from pathlib import Path
 
 import pandas as pd
@@ -140,6 +142,16 @@ def fetch_window(fp, cfg, fcfg, a: date, b: date) -> pd.DataFrame:
     return pd.json_normalize(rows)
 
 
+def with_saved(df: pd.DataFrame, folder: Path, a: date) -> pd.DataFrame:
+    """The new rows plus those already saved for this year. NSE's paged feed re-orders while it is read, so one pass
+    can miss a few filings (19,187 rows, then 19,143 four hours later): saved ones are kept."""
+    old = [pd.read_csv(f, dtype=str) for f in sorted(folder.glob(f"{a:%Y%m%d}_*.csv")) if f.stat().st_size > 2]
+    if not old:
+        return df
+    new = pd.read_csv(StringIO(df.to_csv(index=False)), dtype=str)          # the same text form as the saved rows
+    return pd.concat([*old, new], ignore_index=True).drop_duplicates()
+
+
 # =============================================================== merge + results table
 def merge_feed(root: Path, feed: str) -> pd.DataFrame:
     frames = []
@@ -158,6 +170,23 @@ def merge_feed(root: Path, feed: str) -> pd.DataFrame:
 
 def ts(s):
     return pd.to_datetime(s, format="mixed", dayfirst=True, errors="coerce")
+
+
+def results_meetings(root: Path, cfg) -> pd.DataFrame:
+    """results_meetings.csv: every announced board meeting about results, also the ones still to come. The daily list
+    needs these: results_dates.csv knows a quarter only once its results have been filed."""
+    bm = merge_feed(root, "board_meetings")
+    if bm.empty:
+        return bm
+    bm = bm[bm["bm_purpose"].fillna("").str.lower().str.contains(cfg.get("results_meeting_purpose", "result"))]
+    m = pd.DataFrame({"symbol": bm["bm_symbol"].str.strip().str.upper(), "md": ts(bm["bm_date"]),
+                      "ann": ts(bm["bm_timestamp"])}).dropna(subset=["md"])
+    m = m.sort_values("ann").drop_duplicates(["symbol", "md"])              # first notice of each meeting date
+    out = m.rename(columns={"md": "meeting_date", "ann": "announced"})
+    out["meeting_date"] = out["meeting_date"].dt.strftime("%Y-%m-%d")
+    out.to_csv(root / "results_meetings.csv", index=False)
+    log.info("results_meetings.csv: %d meetings to %s", len(out), out["meeting_date"].max())
+    return m
 
 
 def build_results_dates(root: Path, cfg):
@@ -191,14 +220,9 @@ def build_results_dates(root: Path, cfg):
     # XBRL FILING times, which in 2016-2018 often came days or weeks after the results (RELIANCE Mar-2018 results:
     # meeting 27-Apr, first filing 13-Jun). When a meeting was moved, the latest one before the filing is used.
     out = out.rename(columns={"results_time": "first_filing_time"})
-    bm = merge_feed(root, "board_meetings")
+    m = results_meetings(root, cfg)
     out["meeting_date"], out["meeting_announced_time"] = pd.NaT, pd.NaT
-    if len(bm):
-        pat = cfg.get("results_meeting_purpose", "result")
-        bm = bm[bm["bm_purpose"].fillna("").str.lower().str.contains(pat)]
-        m = pd.DataFrame({"symbol": bm["bm_symbol"].str.strip().str.upper(), "md": ts(bm["bm_date"]),
-                          "ann": ts(bm["bm_timestamp"])}).dropna(subset=["md"])
-        m = m.sort_values("ann").drop_duplicates(["symbol", "md"])          # first notice of each meeting date
+    if len(m):
         j = out[["symbol", "quarter_end", "first_filing_time"]].merge(m, on="symbol")
         lim = j["first_filing_time"].dt.normalize() + pd.Timedelta(days=int(cfg.get("match_days", 3)))
         j = j[(j["md"] > j["quarter_end"]) & (j["md"] <= lim) &
@@ -270,6 +294,10 @@ def run(cfg, args):
                         try:
                             df = fetch_window(fp, cfg, fcfg, a, b)
                             out.parent.mkdir(parents=True, exist_ok=True)
+                            if df.empty and any(o.stat().st_size for o in out.parent.glob(f"{a:%Y%m%d}_*.csv")):
+                                raise RuntimeError("empty reply, saved copy kept")
+                            if fcfg.get("paged"):
+                                df = with_saved(df, out.parent, a)
                             for old in out.parent.glob(f"{a:%Y%m%d}_*.csv"):   # an older copy of this year
                                 old.unlink()
                             df.to_csv(out, index=False) if len(df) else out.write_text("", encoding="utf-8")
@@ -293,6 +321,8 @@ def run(cfg, args):
             merge_feed(root, k)
     build_results_dates(root, cfg)
     log.info("=== done | failed windows: %s ===", failed or "none")
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

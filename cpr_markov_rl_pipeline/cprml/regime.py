@@ -85,15 +85,55 @@ def fit(X: np.ndarray, lengths: list[int], cfg: dict, seed: int) -> GaussianHMM:
     return m
 
 
-def regimes(cfg: dict, obs: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
-    """Rolling quarterly refits; returns per (symbol, period): p_down, p_side, p_up, regime, model_id."""
-    r = cfg["regime"]
+def obs_grid(obs: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(symbols, periods, observations as symbol x period x feature)."""
     periods = np.sort(obs["period"].unique())
     syms = np.sort(obs["symbol"].unique())
     si = pd.Index(syms).get_indexer(obs["symbol"])
     ti = pd.Index(periods).get_indexer(obs["period"])
     grid = np.full((len(syms), len(periods), len(FEATS)), np.nan)
     grid[si, ti] = obs[FEATS].to_numpy(float)
+    return syms, periods, grid
+
+
+def fit_quarter(cfg: dict, grid: np.ndarray, periods: np.ndarray, q: pd.Timestamp, mid: int) -> dict:
+    """The model fitted at q on the window before it, as plain arrays; only {"n_seq": n} when too few stocks qualify."""
+    r = cfg["regime"]
+    # train: periods completed before q (a period starting before q may still be open at q: drop the last one)
+    lo = q - pd.DateOffset(years=r["window_years"])
+    tr_t = np.flatnonzero((periods >= np.datetime64(lo)) & (periods < np.datetime64(q)))[:-1]
+    block = grid[:, tr_t]
+    mu, sd = np.nanmean(block.reshape(-1, len(FEATS)), 0), np.nanstd(block.reshape(-1, len(FEATS)), 0)
+    Z = (block - mu) / sd
+    seqs, lengths = [], []
+    for s in range(len(grid)):
+        z = Z[s]
+        z = z[~np.isnan(z).any(1)]
+        if len(z) >= r["min_seq"]:
+            seqs.append(z)
+            lengths.append(len(z))
+    if len(seqs) < r.get("min_stocks", 50):                # e.g. before India VIX history starts (19-Dec-2016)
+        return {"n_seq": len(seqs)}
+    m = fit(np.vstack(seqs), lengths, cfg, cfg["validation"]["seed"] + mid)
+    return {"n_seq": len(seqs), "model_id": mid, "train_obs": int(sum(lengths)), "mu": mu, "sd": sd,
+            "start": m.startprob_, "trans": m.transmat_, "means": m.means_,
+            "var": np.array([np.diag(c) for c in m.covars_]),
+            "order": np.argsort(m.means_[:, FEATS.index("ret")])}      # down, side, up
+
+
+def quarter_probs(m: dict, grid: np.ndarray, periods: np.ndarray, q, nq) -> tuple[np.ndarray, np.ndarray]:
+    """Filtered (down, side, up) probabilities of the periods in [q, nq) from the model fitted at q."""
+    apply_t = np.flatnonzero((periods >= np.datetime64(q)) & (periods < np.datetime64(nq)))
+    if not len(apply_t):
+        return apply_t, np.empty((len(grid), 0, 3))
+    filt = forward_filter((grid[:, :apply_t[-1] + 1] - m["mu"]) / m["sd"], m["start"], m["trans"], m["means"], m["var"])
+    return apply_t, filt[:, apply_t][:, :, m["order"]]
+
+
+def regimes(cfg: dict, obs: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
+    """Rolling quarterly refits; returns per (symbol, period): p_down, p_side, p_up, regime, model_id."""
+    r = cfg["regime"]
+    syms, periods, grid = obs_grid(obs)
     out = np.full((len(syms), len(periods), 3), np.nan)
     model_of = np.full(len(periods), -1)
     first = pd.Timestamp(periods[0]) + pd.DateOffset(years=r["min_years"])
@@ -105,36 +145,19 @@ def regimes(cfg: dict, obs: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     fits = []
     while q <= end:
         nq = q + pd.DateOffset(months=r["retrain_months"])
-        # train: periods completed before q (a period starting before q may still be open at q: drop the last one)
-        lo = q - pd.DateOffset(years=r["window_years"])
-        tr_t = np.flatnonzero((periods >= np.datetime64(lo)) & (periods < np.datetime64(q)))[:-1]
-        block = grid[:, tr_t]
-        mu, sd = np.nanmean(block.reshape(-1, len(FEATS)), 0), np.nanstd(block.reshape(-1, len(FEATS)), 0)
-        Z = (block - mu) / sd
-        seqs, lengths = [], []
-        for s in range(len(syms)):
-            z = Z[s]
-            z = z[~np.isnan(z).any(1)]
-            if len(z) >= r["min_seq"]:
-                seqs.append(z)
-                lengths.append(len(z))
-        if len(seqs) < r.get("min_stocks", 50):            # e.g. before India VIX history starts (19-Dec-2016)
-            log.info("HMM skipped at %s: only %d stocks with %d+ complete periods", q.date(), len(seqs), r["min_seq"])
+        m = fit_quarter(cfg, grid, periods, q, mid)
+        if "means" not in m:
+            log.info("HMM skipped at %s: only %d stocks with %d+ complete periods", q.date(), m["n_seq"], r["min_seq"])
             q = nq
             continue
-        m = fit(np.vstack(seqs), lengths, cfg, cfg["validation"]["seed"] + mid)
-        var = np.array([np.diag(c) for c in m.covars_])
-        order = np.argsort(m.means_[:, FEATS.index("ret")])          # down, side, up
-        apply_t = np.flatnonzero((periods >= np.datetime64(q)) & (periods < np.datetime64(nq)))
-        if len(apply_t):
-            last_t = apply_t[-1] + 1
-            filt = forward_filter((grid[:, :last_t] - mu) / sd, m.startprob_, m.transmat_, m.means_, var)
-            out[:, apply_t] = filt[:, apply_t][:, :, order]
-            model_of[apply_t] = mid
-        fits.append({"model_id": mid, "fit_at": str(q.date()), "train_obs": int(sum(lengths)),
-                     **{f"mean_ret_{LABELS[i]}": float(m.means_[order[i], 0] * sd[0] + mu[0]) for i in range(3)},
-                     **{f"stay_{LABELS[i]}": float(m.transmat_[order[i], order[i]]) for i in range(3)}})
-        log.info("HMM %d fitted at %s on %d obs", mid, q.date(), sum(lengths))
+        apply_t, probs = quarter_probs(m, grid, periods, q, nq)
+        out[:, apply_t] = probs
+        model_of[apply_t] = mid
+        o = m["order"]
+        fits.append({"model_id": mid, "fit_at": str(q.date()), "train_obs": m["train_obs"],
+                     **{f"mean_ret_{LABELS[i]}": float(m["means"][o[i], 0] * m["sd"][0] + m["mu"][0]) for i in range(3)},
+                     **{f"stay_{LABELS[i]}": float(m["trans"][o[i], o[i]]) for i in range(3)}})
+        log.info("HMM %d fitted at %s on %d obs", mid, q.date(), m["train_obs"])
         mid += 1
         q = nq
     res = pd.DataFrame({"symbol": np.repeat(syms, len(periods)), "period": np.tile(periods, len(syms)),

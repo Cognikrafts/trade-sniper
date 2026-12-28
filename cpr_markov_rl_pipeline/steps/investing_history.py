@@ -31,7 +31,7 @@ import requests
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from global_index_history import IST, nse_session_opens  # noqa: E402
+from global_index_history import IST, nse_session_opens, year_is_final  # noqa: E402
 
 log = logging.getLogger("investing")
 HERE = Path(__file__).resolve().parents[1]
@@ -52,7 +52,7 @@ def num(s: pd.Series) -> pd.Series:
 
 def fetch_year(cfg, sess, raw: Path, key: str, iid: int, year: int) -> list:
     f = raw / f"{key}_{year}.json"
-    if f.exists() and year < date.today().year:
+    if year_is_final(f, year):
         return json.loads(f.read_text(encoding="utf-8")).get("data") or []
     end = min(date(year, 12, 31), date.today())
     url = cfg["api"].format(id=iid, start=f"{year}-01-01", end=end.isoformat())
@@ -61,6 +61,8 @@ def fetch_year(cfg, sess, raw: Path, key: str, iid: int, year: int) -> list:
             r = sess.get(url, timeout=60)
             r.raise_for_status()
             j = r.json()
+            if not j.get("data") and (f.exists() or (date.today() - date(year, 1, 1)).days > 10):
+                raise ValueError("empty reply")          # never replace saved data with nothing
             f.write_text(json.dumps(j), encoding="utf-8")
             time.sleep(random.uniform(*cfg["gap_s"]))
             return j.get("data") or []

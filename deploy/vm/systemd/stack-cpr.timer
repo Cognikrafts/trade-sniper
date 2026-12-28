@@ -1,0 +1,9 @@
+[Unit]
+Description=Start the CPR run; it then waits for the watchlist pipeline to finish
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 07:10:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

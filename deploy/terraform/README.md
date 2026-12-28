@@ -3,6 +3,7 @@
 One VM, built by `terraform apply`, that runs on NSE trading days only:
 
 - **watchlist_pipeline**: daily trade plan, data in a GCS bucket
+- **cpr_markov_rl_pipeline**: weekly CPR swing list (paper), after the watchlist: see `deploy/CPR_SETUP.md`
 - **OpenAlgo**: paper orders in *Analyzer* (sandbox) mode with live Kite prices
 - **tradelog**: journal, paper executor, daily ledger, Telegram bot
 
@@ -36,7 +37,7 @@ and buckets (~$2), so **about $25/month** (check the GCP calculator), plus the p
 | `google_compute_disk.data` | 30 GB disk mounted at `/srv/data` (`prevent_destroy`): Postgres, OpenAlgo, pipeline cache, ledgers |
 | `google_storage_bucket.data` | `<project>-watchlist-data`: `market_data/...` (the pipeline's storage) and `ledger/<date>/`. Versioned, old versions deleted after 30 days, `prevent_destroy` |
 | `google_storage_bucket.external` | `<project>-external-calls`: `inbox/`, `processed/<date>/`, `rejected/<date>/` (the app creates these as files arrive). Versioned |
-| `google_storage_bucket.deploy` | code releases `releases/<commit>/{tradelog,watchlist_pipeline,vm}.zip` + `releases/current`, published by GitHub Actions from `master` (`deploy/release/`), and the monitor function's zip |
+| `google_storage_bucket.deploy` | code releases `releases/<commit>/{tradelog,watchlist_pipeline,cpr_markov_rl_pipeline,vm}.zip` + `releases/current`, published by GitHub Actions from `master` (`deploy/release/`), and the monitor function's zip |
 | `google_iam_workload_identity_pool.github` + `gh-deploy` SA (`github.tf`) | lets only `master` of `github_repo` log in from GitHub Actions (no key), with write access to the deploy bucket only. `github_repo = ""` turns it off |
 | `google_secret_manager_secret` x5 | `tradelog-env`, `openalgo-env`, `watchlist-env`, `tailscale-authkey`, `control-bot-token`. **You add the values with gcloud, so they never enter Terraform state** |
 | `google_service_account.vm` | reads the bundles and the secrets, `objectAdmin` on the two data buckets, writes logs, pulls the control bot's commands, may stop itself and write its own metadata (instance-level IAM); nothing else |
@@ -47,7 +48,7 @@ and buckets (~$2), so **about $25/month** (check the GCP calculator), plus the p
 | `google_cloudfunctions2_function.bot` + Pub/Sub `<name>-vm-cmd` (`monitoring.tf`) | the **control bot** (a second Telegram bot, webhook): `/start`, `/start force`, `/stop`, `/autostop`, `/status`. Commands for the running VM go over Pub/Sub to the VM agent (`vm/agent/agent.py`, `stack-agent.service`). Its URL is public; requests without the secret header or from another chat are rejected |
 | `google_billing_budget.feed` + Pub/Sub (optional) | only with `billing_account_id`: e-mails at 50/90/100% of `budget_amount` and the weekly cost message |
 
-On the VM: `/opt/stack/{tradelog,watchlist_pipeline,vm}` (code), `/srv/data` (data), `/usr/local/bin/stack`
+On the VM: `/opt/stack/{tradelog,watchlist_pipeline,cpr_markov_rl_pipeline,vm}` (code), `/srv/data` (data), `/usr/local/bin/stack`
 (`stack ps`, `stack logs -f backend`, `stack restart openalgo`: docker compose for the one project).
 
 ## One-time steps
