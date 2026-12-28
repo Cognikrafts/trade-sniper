@@ -374,23 +374,6 @@ def priority(m, cfg):
     return {"priority": total, **{f"f_{k}": v for k, v in f.items()}}
 
 
-def knife_text(r):
-    v = r["vs_nifty_6m"]
-    return f" (fell {-v:.0f} points more than the Nifty in 6 months)" if v <= -15 else ""
-
-
-def match_text(r, cfg):
-    g, rate = r["fd_price_growth_pct"], cfg["fd"]["rate_pct"]
-    return f"Matches a {rate:g}% FD if its price rises {g:.1f}% a year" if g else f"Matches a {rate:g}% FD even if its price never rises"
-
-
-def priority_text(r, cfg):
-    p, c = r["priority"], cfg["priority"]
-    if math.isnan(p):
-        return "priority unknown"
-    return f"priority {p:.0f} ({'high' if p >= c['high'] else 'medium' if p >= c['medium'] else 'low'})"
-
-
 def part_prices(m, cfg):
     """One price per part: 15 / 25 / 35% under the 52-week high, all moved down when buy_below is under the first one."""
     steps = cfg["basket"]["part_steps_pct"]
@@ -732,25 +715,17 @@ def rupees(v):
     return f"₹{v:,.0f}" if v >= 100 else f"₹{v:,.1f}"
 
 
-def plan_text(p, cfg):
-    """"Buy part 1 of 3 now, up to ₹306. Part 2: ₹270 or less, from 23 Jan. Part 3: ₹234 or less"."""
+def buy_text(p, close, cfg):
+    """"Part 1 of 3: buy up to ₹615. Next part: ₹542 or less, from 23 Jan"."""
     if p.get("stopped"):
         return f"Plan stopped: {p['stopped']}"
     n, done = len(p["prices"]), sum(x is not None for x in p["reached"])
-    last = pd.Timestamp(p["reached"][done - 1])
-    out = [f"Buy part {done} of {n} now, up to {rupees(p['prices'][done - 1])}" if p["reached"][done - 1] == p["asof"]
-           else f"Part {done} of {n} was due on {last:%d %b}"]
-    for k in range(done, n):
-        wait = f", from {last + pd.Timedelta(days=cfg['basket']['part_gap_days']):%d %b}" if k == done else ""
-        out.append(f"Part {k + 1}: {rupees(p['prices'][k])} or less{wait}")
-    return ". ".join(out)
-
-
-def activity_text(r):
-    v = r.get("volume_ratio")
-    if v is None or math.isnan(v):
-        return ""
-    return f"Trading is {'quiet' if v < 0.7 else 'heavy' if v > 1.5 else 'normal'}: volume {v:.1f}x usual, delivered shares {r['delivered_ratio']:.1f}x"
+    top = p["prices"][done - 1]
+    out = f"Part {done} of {n}: {f'buy up to {rupees(top)}' if close <= top else f'wait for {rupees(top)} or less'}"
+    if done < n:
+        start = pd.Timestamp(p["reached"][done - 1]) + pd.Timedelta(days=cfg["basket"]["part_gap_days"])
+        out += f". Next part: {rupees(p['prices'][done])} or less" + (f", from {start:%d %b}" if start > pd.Timestamp(p["asof"]) else "")
+    return out
 
 
 def due_now(r):
@@ -772,46 +747,17 @@ def plan_table(rows, gap):
                 + f" | {x(r.get('volume_ratio'))} | {x(r.get('delivered_ratio'))} |" for r in on] + [""]
 
 
-def telegram_text(rows, basket, trusts, missing, cfg, changes="", market=None):
-    by = lambda s: [r for r in rows if r["signal"] == s]
-    line = lambda r: f"• {r['symbol']}  ₹{r['close']:,.0f} ({r['below_high_pct']:.0f}% under its high), yield {r['yield_safe_pct']:.1f}%, {priority_text(r, cfg)}" \
-                     + f"\n   Fundamentals {r['f_fundamentals']:.0f}, FD {r['f_fd']:.0f}, valuation {r['f_valuation']:.0f}, market {r['f_market']:.0f}{knife_text(r)}." \
-                     + (f"\n   {plan_text(r['plan'], cfg)}." if r.get("plan") else "") + (f"\n   {activity_text(r)}." if activity_text(r) else "") + f"\n   {match_text(r, cfg)}. {r['fd_note']}."
-    L = [f"💰 Dividend picks, prices {max(r['asof'] for r in rows):%d %b %Y}", ""]
-    L += [changes, ""] if changes else []
-    short = lambda kind: ", ".join(f"{r['symbol']} {r['priority']:.0f}" for r in sorted(rows, key=lambda r: -r["priority"] if r["shortlist"] else 0) if r["shortlist"] == kind) or "none"
-    L += [f"⭐ SHORTLIST, best of both lists: {short('core')}", f"Reserve (same industry as one of these): {short('reserve')}"]
-    L += ["Left out: " + ", ".join(f"{r['symbol']} ({r['shortlist_why']})" for r in left_out(rows))] if left_out(rows) else []
-    L += [""]
-    g, near = by("ACCUMULATE"), cfg["signals"]["near_low_pct"]
-    L += [f"🎯 ACCUMULATE ({len(g)}): sound, good value, within {near}% of the 52-week low. Highest priority first"] + ([line(r) for r in g[:15]] or ["none today"])
-    L += (["Also: " + ", ".join(r["symbol"] for r in g[15:])] if len(g) > 15 else [])
-    more = [r for r in rows if due_now(r) and r["signal"] not in BUY]
-    strong = by("STRONG")
-    if strong:
-        L += ["", f"💪 STRONG ({len(strong)}): sound, good value, high priority, not near the 52-week low"]
-        L += [f"• {r['symbol']}  ₹{r['close']:,.0f} ({r['below_high_pct']:.0f}% under its high), yield {r['yield_safe_pct']:.1f}%, {priority_text(r, cfg)}"
-              + (f"\n   {plan_text(r['plan'], cfg)}." if r.get("plan") else "") for r in strong[:10]]
-        L += ["Also: " + ", ".join(r["symbol"] for r in strong[10:])] if len(strong) > 10 else []
-    L += ["", "🪜 Next part reached, from earlier lists:"] + [line(r) for r in more] if more else []
-    L += ["", f"{'📉' if market and market['falling'] else '📊'} {market_text(market, cfg)}"]
-    names = lambda s: ", ".join(r["symbol"] for r in by(s)) or "none"
-    L += ["", "🟢 Good value, wait for the price: " + (", ".join(fill_text(r, "₹") for r in by("BUY ZONE")) or "none"), f"🟡 Slightly too dear: {names('NEAR')}", ""]
-    if basket:
-        cal = income_calendar(basket, cfg)
-        empty = [MONTHS[m - 1] for m in cal if cal[m] < 1]
-        L += [f"📅 Plan: ₹1 lakh over {len(basket)} stocks ({', '.join(r['symbol'] for r in basket)}), in {len(cfg['basket']['part_steps_pct'])} parts of about {rupees(100_000 / len(basket) / len(cfg['basket']['part_steps_pct']))} each: about ₹{sum(cal.values()):,.0f} a year before tax once all parts are bought. "
-              + (f"No income in {', '.join(empty)}." if empty else "Some income every month.")]
-        wait = [f"{MONTHS[m - 1]}: {fill_text(st[0], '₹')}" for m, st, _ in months_to_fill(rows, basket, trusts, cfg) if st]
-        L += (["To fill the gaps: " + "; ".join(wait)] if wait else []) + [""]
-    soon = sorted((r for r in rows if r["signal"] in BUY and r["next_ex"] is not None), key=lambda r: r["next_ex"])[:5]
-    if soon:
-        L += ["Next ex-dates (~ = estimate): " + ", ".join(
-            f"{r['symbol']} {r['next_ex']:%d %b}" if r["announced"] else f"{r['symbol']} ~{r['next_ex']:%b}" for r in soon), ""]
-    L += [f"Wait {len(by('WAIT'))} · Caution {len(by('CAUTION'))} · Rejected {len(by('REJECT'))}"
-          + (f" · Not scored {len(missing)}" if missing else ""), "Our 2015-2025 test: being cheap or near the 52-week low did not by itself give better returns. The checks matter more.",
-          "Rule-based screen, not investment advice."]
-    return "\n".join(L)
+def telegram_text(rows, cfg, changes="", market=None):
+    """Only what is needed to buy: the shortlist, then other stocks whose next part was reached today. The rest is in the Dividends tab."""
+    line = lambda r: f"• {r['symbol']}  ₹{r['close']:,.0f}, yield {r['yield_safe_pct']:.1f}%" + (f"\n   {buy_text(r['plan'], r['close'], cfg)}" if r.get("plan") else "")
+    best = lambda kind: [line(r) for r in sorted((r for r in rows if r["shortlist"] == kind), key=lambda r: -r["priority"])]
+    more = [line(r) for r in rows if not r["shortlist"] and due_now(r) and any(r["plan"]["reached"][1:])]
+    L = [f"💰 Dividend stocks to buy, prices {max(r['asof'] for r in rows):%d %b %Y}", ""] + ([changes, ""] if changes else [])
+    L += ["⭐ Best picks"] + (best("core") or ["None today."])
+    L += ["", "➕ Also good, same industry as a best pick"] + best("reserve") if best("reserve") else []
+    L += ["", "🪜 Next part reached, only if you already hold it"] + more if more else []
+    L += ["", f"📉 {market_text(market, cfg)}"] if market and market["falling"] else []
+    return "\n".join(L + ["", "Reasons and all other stocks: Dividends tab. Rule-based, not investment advice."])
 
 
 def clean(v):
@@ -862,23 +808,25 @@ def for_tradelog(rows, basket, trusts, missing, tracked, div, nse, cfg, due, tex
 
 
 def message_due(rows, state, day, today):
-    """(due, "New: ... Left: ...", new state). Compared with the last MESSAGE, and stable when a date is run twice."""
-    buy = sorted(r["symbol"] for r in rows if r["signal"] in BUY)
+    """(due, "New on the shortlist: ...", new state): the first run of a week, a stock joining the shortlist, or a next part reached.
+    Compared with the last MESSAGE, and stable when a date is run twice."""
+    short = sorted(r["symbol"] for r in rows if r.get("shortlist"))
     week = "{}-{:02d}".format(*today.isocalendar())
-    last = state.get("previous") if state.get("date") == day else {k: state[k] for k in ("buy", "week", "parts") if k in state}
+    last = state.get("previous") if state.get("date") == day else {k: state[k] for k in ("short", "week", "parts") if k in state}
     last = last or {}
     had = last.get("parts", {})
     done = {r["symbol"]: sum(x is not None for x in r["plan"]["reached"]) for r in rows if r.get("plan")}
-    more = sorted(s for s in done if s in had and done[s] > had[s])
-    scored, old = {r["symbol"] for r in rows}, set(last.get("buy", []))
-    new = [s for s in buy if s not in old and not (s in had and done.get(s) == had[s])]      # back on the list, nothing to buy: not news
-    left = sorted(s for s in old - set(buy) if s in scored)          # not scored today = missing data, not a change
-    parts = [f"{t}: {', '.join(g)}" for t, g in (("New on the buy lists", new), ("Next part reached", more), ("Left the lists", left)) if g and old]
-    due = bool(new or more) or last.get("week") != week      # leaving waits for the next message: prices hover around the 10% line
+    more = any(s in had and done[s] > had[s] for s in done)
+    scored, old = {r["symbol"] for r in rows}, set(last.get("short", []))
+    new = [s for s in short if s not in old] if "short" in last else []      # nothing to compare with: no news
+    left = sorted(s for s in old - set(short) if s in scored)        # not scored today = missing data, not a change
+    parts = [f"{t}: {', '.join(g)}" for t, g in (("🆕 New on the shortlist", new), ("Left the shortlist", left)) if g]
+    due = bool(new or more) or last.get("week") != week      # leaving waits for the next message: priorities hover around the limit
     if (today - date.fromisoformat(day)).days > 7:                   # an old date rerun by hand is not news
         return False, "", state
-    now = {"buy": sorted(set(buy) | (old - scored)), "week": week, "parts": {**had, **done}} if due else last
-    return due, "\n".join(parts), {**state, "date": day, **now, "previous": last}
+    now = {"short": sorted(set(short) | (old - scored)), "week": week, "parts": {**had, **done}} if due else last
+    keep = {k: v for k, v in state.items() if k != "buy"}            # "buy": what versions before the short message compared
+    return due, "\n".join(parts), {**keep, "date": day, **now, "previous": last}
 
 
 # =============================================================== main
@@ -970,7 +918,7 @@ def main():
     plans = update_plans(rows, state.get("plans", {}), stats["div"], cfg)
     write_report(rows, basket, trusts, missing, stats, cfg, folder)
     due, changes, state = message_due(rows, state, a.date, date.today())
-    text = telegram_text(rows, basket, trusts, missing, cfg, changes, stats["market"])
+    text = telegram_text(rows, cfg, changes, stats["market"])
     (folder / "dividend_telegram.txt").write_text(text, encoding="utf-8")
     state_file.parent.mkdir(parents=True, exist_ok=True)
     if (date.today() - date.fromisoformat(a.date)).days <= 7:        # an old date rerun by hand must not replace today's list

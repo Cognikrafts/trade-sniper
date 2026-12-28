@@ -177,9 +177,7 @@ def test_a_stock_falling_more_than_the_nifty_loses_priority():
     assert alone["f_market"] == pytest.approx(0) and with_market["f_market"] == 100   # the whole market fell: not the stock's fault
     assert alone["priority"] == pytest.approx(with_market["priority"] * 0.1 ** 0.15)
     assert unknown["priority"] == pytest.approx((with_market["priority"] / 100 ** 0.15) ** (1 / 0.85))
-    assert "30 points more than the Nifty" in P.knife_text(alone) and not P.knife_text(with_market) and not P.knife_text(unknown)
     assert P.price_change(fell, 182) == pytest.approx(-20) and np.isnan(P.price_change(None, 182)) and np.isnan(P.price_change(fell.tail(5), 182))
-    assert P.match_text({"fd_price_growth_pct": 0.9}, CFG).endswith("rises 0.9% a year") and "never" in P.match_text({"fd_price_growth_pct": 0.0}, CFG)
 
 
 def test_buy_below_needs_both_yield_and_pe():
@@ -244,7 +242,7 @@ def test_strong_stocks_have_their_own_list_away_from_the_low():
     assert P.accumulate_below({"priority": 75.0, "score_quality": 80, "buy_below": 100.0, "part_prices": [95.0], "low_52w": 60.0}, CFG) == 95
     st, r = plan_run({}, "2026-01-05", 140.0, "STRONG")
     assert P.due_now(r) and plan_run(st, "2026-02-04", 140.0)[0]["A"]["reached"][1]          # moving between the lists keeps the plan
-    both = lambda s: [{"symbol": "A", "signal": s, "plan": st["A"]}]
+    both = lambda s: [{"symbol": "A", "signal": s, "shortlist": "core", "plan": st["A"]}]
     _, _, state = P.message_due(both("STRONG"), {}, "2026-12-21", date(2026, 12, 21))
     assert not P.message_due(both("ACCUMULATE"), state, "2026-12-22", date(2026, 12, 22))[0]
 
@@ -301,10 +299,10 @@ def plan_run(old, day, close, signal="ACCUMULATE", acts=()):
 def test_a_plan_keeps_its_prices_and_buys_one_part_a_month():
     st, r = plan_run({}, "2026-01-05", 140.0)
     assert st["A"]["reached"] == ["2026-01-05", None, None] and P.due_now(r)         # part 2's price is reached too, but waits
-    assert "part 1 of 3 now, up to ₹170" in P.plan_text(st["A"], CFG) and "Part 2: ₹150 or less, from 04 Feb" in P.plan_text(st["A"], CFG)
+    assert P.buy_text(st["A"], 140.0, CFG) == "Part 1 of 3: buy up to ₹170. Next part: ₹150 or less, from 04 Feb"
     assert plan_run(st, "2026-01-05", 140.0)[0] == st                                # same date again
     st, r = plan_run(st, "2026-02-03", 140.0)
-    assert st["A"]["reached"][1] is None and not P.due_now(r) and "was due on 05 Jan" in P.plan_text(st["A"], CFG)
+    assert st["A"]["reached"][1] is None and not P.due_now(r) and "wait for ₹170 or less" in P.buy_text(st["A"], 171.0, CFG)
     assert plan_run(st, "2026-02-04", 140.0, "CAUTION")[0]["A"]["reached"][1] is None      # a doubt stops buying
     assert plan_run(st, "2026-02-04", 151.0)[0]["A"]["reached"][1] is None
     st, r = plan_run(st, "2026-02-04", 140.0, "BUY ZONE")
@@ -318,14 +316,14 @@ def test_a_plan_keeps_its_prices_and_buys_one_part_a_month():
     assert "A" not in plan_run(st, "2027-01-05", 160.0, "WAIT")[0]
 
 
-def test_a_reached_part_is_news_but_returning_to_the_list_is_not():
+def test_a_reached_part_is_news_on_or_off_the_shortlist():
     row = lambda n, sig="ACCUMULATE": [{"symbol": "A", "signal": sig, "plan": {"reached": ["x"] * n + [None] * (3 - n)}}]
     due = lambda rows, st, day: P.message_due(rows, st, day, date.fromisoformat(day))
     _, _, st = due(row(1), {}, "2026-12-21")
     ok, _, st = due(row(1, "BUY ZONE"), st, "2026-12-22")
     assert not ok
     ok, text, st = due(row(2, "BUY ZONE"), st, "2026-12-23")
-    assert ok and "Next part reached: A" in text
+    assert ok and text == ""                                                          # the message has a section for it
     ok, _, st = due(row(2), st, "2026-12-24")
     assert not ok
 
@@ -394,7 +392,21 @@ def test_a_huge_discount_or_a_late_dividend_is_a_caution_not_a_buy():
 
 # ---------------------------------------------------------------- pipeline step
 def rows_of(*buy, wait=()):
-    return [{"symbol": s, "signal": "ACCUMULATE"} for s in buy] + [{"symbol": s, "signal": "WAIT"} for s in wait]
+    return [{"symbol": s, "signal": "ACCUMULATE", "shortlist": "core"} for s in buy] + [{"symbol": s, "signal": "WAIT"} for s in wait]
+
+
+def test_the_message_has_only_what_is_needed_to_buy():
+    plan = lambda *reached: {"prices": [615.0, 542.0, 470.0], "asof": "2026-12-24", "reached": [*reached, None, None, None][:3]}
+    row = lambda s, kind, pr, pl, sig="STRONG", close=549.0: {"symbol": s, "signal": sig, "shortlist": kind, "priority": pr, "close": close, "plan": pl,
+                                                              "yield_safe_pct": 2.4, "asof": T}
+    rows = [row("LOW", "core", 80, plan("2026-12-24")), row("TOP", "core", 90, plan("2026-12-24")), row("RES", "reserve", 95, plan("2026-11-01")),
+            row("OTHER", None, 70, plan("2026-12-24")), row("PART2", None, 60, plan("2026-11-01", "2026-12-24"), "BUY ZONE", 540.0)]
+    text = P.telegram_text(rows, CFG)
+    assert text.index("TOP") < text.index("LOW") < text.index("RES") < text.index("PART2") and "OTHER" not in text
+    assert "Part 1 of 3: buy up to ₹615. Next part: ₹542 or less, from 23 Jan" in text
+    assert "Part 1 of 3: buy up to ₹615. Next part: ₹542 or less\n" in text                # its 30 days are over
+    assert "Part 2 of 3: buy up to ₹542. Next part: ₹470 or less, from 23 Jan" in text
+    assert "None today." in P.telegram_text(rows[3:4], CFG)
 
 
 def test_message_weekly_and_on_change_only():
@@ -404,7 +416,7 @@ def test_message_weekly_and_on_change_only():
     due, _, st = P.message_due(rows_of("A", "B"), st, "2026-12-25", d(2026, 12, 26))
     assert not due                                                                # same week, same list
     due, text, st = P.message_due(rows_of("A", "C", wait=["B"]), st, "2026-12-26", d(2026, 12, 27))
-    assert due and "New on the buy lists: C" in text and "Left the lists: B" in text
+    assert due and "New on the shortlist: C" in text and "Left the shortlist: B" in text
     assert not P.message_due(rows_of("A", wait=["B", "C"]), st, "2026-12-27", d(2026, 12, 27))[0]     # leaving alone can wait
     again = P.message_due(rows_of("A", "C", wait=["B"]), st, "2026-12-26", d(2026, 12, 27))
     assert again == (due, text, st)                                               # rerun of the same date
@@ -650,5 +662,6 @@ def test_tradelog_file_follows_earlier_picks_and_is_plain_json():
 
 
 def test_tracked_stocks_survive_the_message_state():
-    state = {"tracked": ["OLD"], "date": "2026-12-23", "buy": ["A"], "week": "2026-52"}
-    assert P.message_due([{"symbol": "A", "signal": "ACCUMULATE"}], state, "2026-12-24", date(2026, 12, 25))[2]["tracked"] == ["OLD"]
+    state = {"tracked": ["OLD"], "date": "2026-12-23", "buy": ["A"], "week": "2026-52"}                # as saved before the short message
+    due, text, st = P.message_due([{"symbol": "A", "signal": "ACCUMULATE", "shortlist": "core"}], state, "2026-12-24", date(2026, 12, 25))
+    assert (due, text, st["tracked"], "buy" in st) == (False, "", ["OLD"], False)
