@@ -109,6 +109,16 @@ def test_listing_results_and_statistics(world, monkeypatch):
         assert ipo_tracker.status(flat, datetime(2027, 1, 20).date()) == "NOT_FOUND"
 
 
+def test_open_ipos_show_before_anything_is_sent(world):
+    o = overview()
+    assert o["items"] == [] and rows() == {}                                     # shown, not saved
+    assert [i["name"] for i in o["open"]["items"]] == ["Good", "Small", "Flat", "Later"]
+    assert o["open"]["items"][0]["verdict"] == "APPLY" and o["open"]["updated"].startswith("2026-12-30T14:17")
+    with SessionLocal() as db:
+        later = ipo_tracker.overview(db, datetime(2026, 12, 31).date())
+        assert [i["name"] for i in later["open"]["items"]] == ["Later"]          # closed ones drop out
+
+
 def test_api_needs_login(world):
     client = TestClient(app)
     assert client.get("/api/ipo/recommendations").status_code == 401

@@ -283,6 +283,9 @@ and Trades pages have a *Real / Paper* switch, and the **Paper** page shows plan
 
 ## IPO tab
 
+**Open now** lists the IPOs you can still apply for, with the verdict so far from the pipeline's latest run. It is not saved,
+and verdicts can change until the closing day. Everything below it is the track record.
+
 Every IPO in the last-day Telegram message is saved in the `ipo_recommendations` table: verdict, date, GMP, QIB, NII,
 retail and fundamentals as they were when it was sent. That part never changes afterwards. SKIPs are saved too, so you can
 see whether the rule misses good IPOs.
