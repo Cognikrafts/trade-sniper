@@ -368,8 +368,9 @@ Writes `market_data/<date>/dividend_picks.md` (read this) and `dividend_picks.cs
 Run it alone: `python run_pipeline.py --local --only dividend --skip-bootstrap --force --date D`
 
 **Telegram and the Dividends tab.** `market_data/dividend/recommendation.json` holds the list, the message, and the prices, dividends and
-splits of every earlier pick. tradelog sends the message when it is due (the first run of a week, or a stock joining
-a buy list, ACCUMULATE or STRONG, or reaching its next part), saves its picks and follows them in the Dividends tab. This step sends nothing itself. `dividend_telegram.txt` is a copy to read.
+splits of every earlier pick. tradelog sends the message when it is due: the first run of a week, a stock joining the **shortlist**, or a stock of
+any list reaching its next part. It then saves the day's picks from both buy lists and follows them in the Dividends tab. The message holds only what is
+needed to buy: the shortlist with its part prices, and next parts reached. This step sends nothing itself. `dividend_telegram.txt` is a copy to read.
 
 ### How it works
 
@@ -451,8 +452,7 @@ The best of both buy lists, first in the message and in the tab. A stock must pa
    one payment more or less, which is not a cut.
 4. **Core** = the best of each industry, at most 6. **Reserve** = passes too, but its industry already has a core stock, at most 2.
 
-High-priority stocks that fail are named with the reason. The shortlist does not change the buy lists or the income plan, and a change in it alone sends
-no message. These limits are a judgement, chosen while looking at one day's list. Only step 3 could be tested (same tool, top half by growth
+High-priority stocks that fail are named with the reason. The shortlist does not change the buy lists or the income plan. A stock joining it sends a message. These limits are a judgement, chosen while looking at one day's list. Only step 3 could be tested (same tool, top half by growth
 style, 131 cases): stocks whose dividend had just fallen returned 2.7 points less in 12 months (t -1.4) and cut again slightly more often
 (27% against 23%). The direction fits, but it is not a reliable difference.
 

@@ -263,7 +263,7 @@ and Trades pages have a *Real / Paper* switch, and the **Paper** page shows plan
 | 09:15–15:29 | The executor checks LTP every minute. **Entry:** MARKET (up to max_buy, one session), LIMIT (LTP ≤ entry), or BUY-STOP (entry ≤ LTP ≤ cap); limit and stop entries stay valid for `PAPER_ENTRY_WINDOW` sessions. **Exits:** SL sells all; T1 sells `qty_t1`; T2 sells the rest; a time exit after `PAPER_MAX_HOLD` sessions. After T1, the stop moves from the next session by the plan's rule: `breakeven` (entry), `t1` (T1) or `trail` (high − 2×ATR, never below entry). The other two rules are replayed on the same prices as "shadows", so you can compare them. Every order is a MARKET CNC order and first checks that OpenAlgo is in Analyzer mode. |
 | 15:40 | Paper fills are synced from OpenAlgo's tradebook, the day is closed, and the **ledger** is written. |
 | 14:15–14:50 | Only when an IPO closes today: verdict (APPLY / CONSIDER / SKIP) with GMP, QIB, NII, retail and fundamentals, from the pipeline's IPO step. |
-| After the pipeline | Dividend picks, on the first run of a week or when a stock joins the ACCUMULATE list, with the track record of earlier picks. |
+| After the pipeline | Dividend shortlist with buy prices, on the first run of a week, when a stock joins the shortlist or when one reaches its next part, with the track record of earlier picks. |
 | 15:45 | Real-trade report, then the paper report with `ledger.csv` attached (Friday: weekly paper summary by strategy, by market regime, and watchlist vs external). |
 
 **Ledger** (`LEDGER_DIR/<date>/`)
