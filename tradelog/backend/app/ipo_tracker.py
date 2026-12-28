@@ -33,6 +33,23 @@ def _day(v) -> date | None:
     return date.fromisoformat(v) if v else None
 
 
+def _fill(row: IpoRecommendation, i: dict, final: bool):
+    """Copy one IPO of the pipeline's recommendation.json into a row."""
+    grade, passed, known = i.get("quality") or (None, None, None)
+    price, lot = i.get("price"), i.get("lot")
+    row.source_id = i.get("id")
+    row.name, row.type, row.verdict = i["name"], i.get("type"), i["verdict"]
+    row.final_figures, row.notes = final, i.get("notes") or []
+    row.issue_price, row.lot = price, lot
+    row.min_shares = int(lot * lots(i.get("type"))) if lot else None
+    row.open_date, row.close_date, row.listing_date = _day(i.get("open")), _day(i["close"]), _day(i.get("listing"))
+    row.gmp_pct, row.gmp_rs = i.get("gmp_pct"), i.get("gmp_rs")
+    row.qib, row.nii, row.retail, row.total_sub = (i.get(k) for k in ("qib", "nii", "retail", "total_sub"))
+    row.qib_signal = i.get("qib_signal")
+    row.quality, row.quality_passed, row.quality_known = grade, passed, known
+    row.details = i.get("details")
+
+
 def save(db: Session, ipos: list[dict], final: bool, now: datetime, sent: bool):
     """Store the message's IPOs. Called before sending (a failed send can be refreshed) and again once it is sent."""
     for i in ipos:
@@ -43,19 +60,7 @@ def save(db: Session, ipos: list[dict], final: bool, now: datetime, sent: bool):
         if not row:
             row = IpoRecommendation(key=key)
             db.add(row)
-        grade, passed, known = i.get("quality") or (None, None, None)
-        price, lot = i.get("price"), i.get("lot")
-        row.source_id = i.get("id")
-        row.name, row.type, row.verdict = i["name"], i.get("type"), i["verdict"]
-        row.final_figures, row.notes = final, i.get("notes") or []
-        row.issue_price, row.lot = price, lot
-        row.min_shares = int(lot * lots(i.get("type"))) if lot else None
-        row.open_date, row.close_date, row.listing_date = _day(i.get("open")), _day(i["close"]), _day(i.get("listing"))
-        row.gmp_pct, row.gmp_rs = i.get("gmp_pct"), i.get("gmp_rs")
-        row.qib, row.nii, row.retail, row.total_sub = (i.get(k) for k in ("qib", "nii", "retail", "total_sub"))
-        row.qib_signal = i.get("qib_signal")
-        row.quality, row.quality_passed, row.quality_known = grade, passed, known
-        row.details = i.get("details")
+        _fill(row, i, final)
         row.sent_at = now if sent else None
     db.commit()
 
@@ -123,15 +128,29 @@ def stats(name: str, rows: list[IpoRecommendation], past: dict | None = None) ->
             "past_median": past["median"] if past else None}
 
 
+def open_now(data: dict, today: date) -> dict:
+    """The pipeline's current view of IPOs you can still apply for. Not saved: verdicts can change until the last day."""
+    items = []
+    for i in data.get("ipos") or []:
+        if not i.get("close") or _day(i["close"]) < today:
+            continue
+        row = IpoRecommendation(key=f"open:{i.get('id') or _slug(i['name'])}")
+        _fill(row, i, False)
+        items.append(as_dict(row, today))
+    return {"updated": data.get("generated"), "items": items}
+
+
 def overview(db: Session, today: date) -> dict:
     rows = db.query(IpoRecommendation).filter(IpoRecommendation.sent_at.isnot(None)) \
         .order_by(IpoRecommendation.sent_at.desc(), IpoRecommendation.name).all()
-    past = _read("recommendation.json").get("evidence") or {}
+    latest = _read("recommendation.json")
+    past = latest.get("evidence") or {}
     buy = [r for r in rows if r.verdict in BUY]
 
     def group(pairs):
         return [stats(n, rs, p) for n, rs, p in pairs if rs]
     return {
+        "open": open_now(latest, today),
         "items": [as_dict(r, today) for r in rows],
         "overall": stats("Recommended", buy),
         "by_verdict": group((v, [r for r in rows if r.verdict == v], past.get("verdict", {}).get(v)) for v in VERDICTS),

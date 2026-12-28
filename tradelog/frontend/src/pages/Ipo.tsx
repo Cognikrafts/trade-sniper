@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from "react";
 import { api, fmtDT, inr, num, pnlClass } from "../api";
 
 type Item = {
-  key: string; sent_at: string; verdict: string; final_figures: boolean; notes: string[] | null; name: string;
+  key: string; sent_at: string | null; verdict: string; final_figures: boolean; notes: string[] | null; name: string;
   type: string | null; issue_price: number | null; min_shares: number | null; min_amount: number | null;
   open_date: string | null; close_date: string; gmp_pct: number | null; gmp_rs: number | null; qib: number | null;
   nii: number | null; retail: number | null; total_sub: number | null; qib_signal: string | null;
@@ -17,7 +17,7 @@ type Stat = {
   worst_gain: number | null; gmp_miss: number | null; gmp_bias: number | null; past_n: number | null;
   past_up_rate: number | null; past_median: number | null;
 };
-type Overview = { items: Item[]; overall: Stat; by_verdict: Stat[]; by_type: Stat[]; by_qib: Stat[] };
+type Overview = { open: { updated: string | null; items: Item[] }; items: Item[]; overall: Stat; by_verdict: Stat[]; by_type: Stat[]; by_qib: Stat[] };
 
 const none = (v: unknown) => v === null || v === undefined;
 const rate = (v: number | null) => (none(v) ? "–" : `${Math.round(v! * 100)}%`);
@@ -84,10 +84,43 @@ function Details({ i }: { i: Item }) {
         {facts.map(([k, v, sub]) => <div key={k}><span>{k}</span>{v}{sub && <small>{sub}</small>}</div>)}
       </div>
       <div className="muted small">
-        Figures are as sent on {fmtDT(i.sent_at)}{i.final_figures ? "." : ", from before the 14:15 refresh."}
+        {i.sent_at && <>Figures are as sent on {fmtDT(i.sent_at)}{i.final_figures ? "." : ", from before the 14:15 refresh."}</>}
         {(i.notes || []).map((n) => <div key={n}>{n}</div>)}
         {i.result_check && <div className="neg">{i.result_check}</div>}
       </div>
+    </div>
+  );
+}
+
+function OpenNow({ updated, items }: Overview["open"]) {
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <div className="card">
+      <h3>Open now</h3>
+      <p className="muted small">Verdicts so far{updated ? `, updated ${fmtDT(updated)}` : ""}. They can change until about 14:15 on the closing day, when institutional (QIB) bids are in and the Telegram message goes out.</p>
+      {items.length === 0 ? <p className="muted small">No open or upcoming IPOs in the latest pipeline run.</p> : (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>IPO</th><th>Verdict so far</th><th>Open to close</th><th>GMP</th><th>QIB so far</th><th>Total</th>
+              <th>Fundamentals</th><th>Price</th><th>Smallest application</th></tr></thead>
+            <tbody>
+              {items.map((i) => (
+                <Fragment key={i.key}>
+                  <tr className="clickable" onClick={() => setOpen(open === i.key ? null : i.key)}>
+                    <td><b>{i.name}</b><div className="muted small">{kind(i.type)}</div></td>
+                    <td><span className={pill(i.verdict)}>{i.verdict}</span></td>
+                    <td>{day(i.open_date)} – {day(i.close_date)}</td>
+                    <td>{pct(i.gmp_pct)}</td><td>{times(i.qib)}</td><td>{times(i.total_sub)}</td>
+                    <td>{i.quality ?? "–"}{i.quality_known ? <div className="muted small">{i.quality_passed}/{i.quality_known}</div> : null}</td>
+                    <td>{num(i.issue_price)}</td><td>{inr(i.min_amount)}</td>
+                  </tr>
+                  {open === i.key && <tr><td colSpan={9}><Details i={i} /></td></tr>}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -103,8 +136,9 @@ export default function Ipo() {
   const items = (data?.items ?? []).filter(VIEWS[view].show);
   return (
     <div className="page">
-      <p className="muted small">IPOs sent on Telegram on their last day, with the figures at that moment and how they listed. Gain is listing price against issue price; ₹ gain assumes you were allotted the smallest application.</p>
+      <p className="muted small">IPOs you can still apply for, then the track record: those sent on Telegram on their last day, with the figures at that moment and how they listed. Gain is listing price against issue price; ₹ gain assumes you were allotted the smallest application.</p>
       {err && <div className="error">{err}</div>}
+      {data && <OpenNow {...data.open} />}
       {o && (
         <div className="kpis">
           <div className="kpi"><div className="kpi-label">Recommended</div><div className="kpi-value">{o.count}</div><div className="kpi-sub">{o.listed} listed</div></div>
@@ -116,6 +150,7 @@ export default function Ipo() {
       )}
 
       <div className="card">
+        <h3>Sent on Telegram</h3>
         <div className="filters">
           <select aria-label="Which IPOs to show" value={view} onChange={(e) => setView(e.target.value)}>
             {Object.entries(VIEWS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
