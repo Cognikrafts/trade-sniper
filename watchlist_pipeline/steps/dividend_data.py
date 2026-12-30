@@ -64,6 +64,13 @@ def bhav_closes(f):
     return dict(zip(d["TckrSymb"], d["ClsPric"]))
 
 
+def day_range(day):
+    """{symbol: (low, high)} of one day, for tradelog's practice orders."""
+    d = pd.read_csv(bhav_files(day)[pd.Timestamp(day)], usecols=["TckrSymb", "SctySrs", "LwPric", "HghPric"])
+    d = d[d["SctySrs"].isin(["EQ", "BE"])]
+    return dict(zip(d["TckrSymb"], zip(d["LwPric"], d["HghPric"])))
+
+
 def is_trading_day(day: date, folder=None):
     """Weekday and not in reference/holidays. A year without a holiday file counts every weekday as trading
     (the careful answer: the smaller call limit applies)."""
@@ -71,7 +78,7 @@ def is_trading_day(day: date, folder=None):
         return False
     for f in Path(folder or MARKET / "reference" / "holidays").glob(f"*{day.year}*.csv"):
         text = f.read_text(encoding="utf-8-sig")
-        if any(day.strftime(p) in text for p in ("%d-%b-%Y", "%Y-%m-%d", "%d-%m-%Y", "%d-%B-%Y", "%d/%m/%Y")):
+        if any(day.strftime(p) in text for p in ("%d-%b-%Y", "%Y-%m-%d", "%d-%m-%Y", "%d-%B-%Y", "%d/%m/%Y", "%d-%b-%y")):
             return False
     return True
 

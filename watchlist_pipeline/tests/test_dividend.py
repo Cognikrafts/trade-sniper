@@ -651,12 +651,14 @@ def test_tradelog_file_follows_earlier_picks_and_is_plain_json():
     row = {"symbol": "A", "announced": None, **ev()}
     row["pe"] = float("nan")
     out = P.for_tradelog([row], [row], [], ["X"], ["OLD", "GONE", "SUSPENDED"], div,
-                         {"A": 100.0, "OLD": 500.0, "GONE": 50.0, "NIFTYBEES": 280.0}, CFG, True, "text")
+                         {"A": 100.0, "OLD": 500.0, "GONE": 50.0, "NIFTYBEES": 280.0}, CFG, True, "text", None, {"A": (98.5, 101.0)})
     out = json.loads(json.dumps(out, allow_nan=False))
     assert out["date"] == "2026-12-24" and out["picks"][0]["pe"] is None and len(out["basket"]["months"]) == 12
     assert out["picks"][0]["months"] == [7]
     t = out["track"]
     assert set(t) == {"A", "OLD", "GONE", "NIFTYBEES"}                               # suspended: tradelog keeps its last price
+    assert (t["A"]["low"], t["A"]["high"]) == (98.5, 101.0) and "low" not in t["OLD"]
+    assert t["A"]["dps_year"] == 0 and t["OLD"]["dps_year"] == P.safe_dps(div.series("OLD"), div.day) > 0                 # tradelog's yield on the price paid
     assert t["OLD"]["actions"] == [{"ex": "2026-12-15", "dividend": 2}, {"ex": "2026-12-16", "factor": 0.5}]
     assert "under the 2% screen" in t["OLD"]["off"] and "missed" in t["GONE"]["off"]
 
@@ -665,3 +667,8 @@ def test_tracked_stocks_survive_the_message_state():
     state = {"tracked": ["OLD"], "date": "2026-12-23", "buy": ["A"], "week": "2026-52"}                # as saved before the short message
     due, text, st = P.message_due([{"symbol": "A", "signal": "ACCUMULATE", "shortlist": "core"}], state, "2026-12-24", date(2026, 12, 25))
     assert (due, text, st["tracked"], "buy" in st) == (False, "", ["OLD"], False)
+
+
+def test_a_holiday_file_with_two_digit_years_is_read(tmp_path):
+    (tmp_path / "NSE_holidays_2027.csv").write_text("Sr. No,Date,Day\n1,26-Jan-27,Tuesday\n")
+    assert not D.is_trading_day(date(2027, 1, 26), tmp_path) and D.is_trading_day(date(2027, 1, 27), tmp_path)

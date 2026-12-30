@@ -1,0 +1,28 @@
+# Automatic dividend buyer (accumulator.py; README, "Dividend buyer"). Amounts in rupees.
+# Real orders are NOT switched on here: that needs ACCUMULATE_LIVE=true in tradelog.env. Without it everything is practice.
+enabled: true
+
+# The daily amount is not set here: it is worked out every trading day from the money you added (/addmoney) and the trading days left.
+monthly_budget: 15000        # your plan for a month: only a reminder and the size of practice money, more or less can be added at any time
+dip_share_pct: 30            # part of the money you add that goes to the dip fund; the rest is spread over the trading days. 0 = no dip fund
+spread_min_days: 5           # money added with fewer trading days left in the month is spread to the end of the next month
+min_order: 1000              # wait until the pot holds this much, or one share if that costs more
+max_order: 3000              # hard limit per order from the pot; it never buys a stock whose single share costs more
+max_dip_order: 9000          # the same for an order from the dip fund, so savings of several months can be used in a fall
+max_month: 25000             # hard limit on all buying in a calendar month, however much was added; the rest waits for the next month
+
+min_priority: 60
+max_stocks: 8                # bought at the same time
+max_per_industry: 2
+max_holdings: 12             # different stocks owned by the buyer; after that only these are added to
+weights: {core: 2, reserve: 1.5, other: 1}     # share of the money: shortlist core / shortlist reserve / other buy-list stocks
+
+limit_above_close_pct: 0.5   # limit price against the previous close; never above the stock's part price
+dip_fraction: 0.3333         # of the dip fund, for one stock reaching part 2 or 3
+dip_cap_months: 6            # a dip fund above this many months' worth moves to the pot
+
+buy_from: "09:45"            # tried every 5 minutes in this window, until an order is placed or none is due
+buy_until: "14:30"
+short_alert_from: 100        # warn when Kite holds this much less than the money added here (smaller gaps are rounding and account fees)
+charges_pct: 0.12            # estimate for a delivery purchase (STT 0.1, stamp duty 0.015, exchange and SEBI fees)
+charges_warn_pct: 0.25       # the monthly summary warns above this

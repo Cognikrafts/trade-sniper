@@ -28,7 +28,7 @@ export default function Trades() {
     <div className="page">
       <div className="filters">
         <select value={f.account} onChange={(e) => set("account", e.target.value)}>
-          <option value="live">Real trades</option><option value="paper">Paper trades</option><option value="">Real + paper</option>
+          <option value="live">Real trades</option><option value="paper">Paper trades</option><option value="invest">Dividend buyer</option><option value="">Real + paper</option>
         </select>
         <input type="search" placeholder="Symbol" value={f.symbol} onChange={(e) => set("symbol", e.target.value)} />
         <input type="date" value={f.start} onChange={(e) => set("start", e.target.value)} />

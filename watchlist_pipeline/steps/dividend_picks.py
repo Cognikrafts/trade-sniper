@@ -775,15 +775,17 @@ PICK_FIELDS = ("symbol", "name", "industry", "signal", "why", "shortlist", "shor
                "debt_equity", "return_5y_pct", "pe", "pe_median_5y", "next_ex")
 
 
-def track(symbols, rows, div, nse, cfg):
+def track(symbols, rows, div, nse, cfg, ranges=None):
     """What tradelog needs to follow earlier picks: today's close and every dividend, split and bonus since TRACK_FROM."""
     pf, scored, out = cfg["prefilter"], {r["symbol"] for r in rows}, {}
     for s in sorted(set(symbols) | scored | {BENCHMARK}):
         if s not in nse:
             continue                                             # not traded today: tradelog keeps the last price
-        t = {"close": clean(nse[s]), "actions": div.since(s, TRACK_FROM)}
+        d = div.series(s)
+        t = {"close": clean(nse[s]), "actions": div.since(s, TRACK_FROM), "dps_year": clean(safe_dps(d, div.day))}
+        if ranges and s in ranges:
+            t["low"], t["high"] = map(clean, ranges[s])
         if s not in scored and s != BENCHMARK:
-            d = div.series(s)
             y, n = safe_dps(d, div.day) / nse[s] * 100, years_paid(d, div.day)
             t["off"] = (f"dividend missed: {n} unbroken years left" if n < pf["min_years_paid"] else
                         f"yield is now {y:.1f}%, under the {pf['min_yield_pct']:g}% screen" if y < pf["min_yield_pct"] else None)
@@ -791,7 +793,7 @@ def track(symbols, rows, div, nse, cfg):
     return out
 
 
-def for_tradelog(rows, basket, trusts, missing, tracked, div, nse, cfg, due, text, market=None):
+def for_tradelog(rows, basket, trusts, missing, tracked, div, nse, cfg, due, text, market=None, ranges=None):
     """market_data/dividend/recommendation.json: tradelog sends `message` when `due`, and shows and tracks the rest."""
     return {"date": f"{div.day:%Y-%m-%d}", "generated": datetime.now(IST).isoformat(timespec="seconds"), "due": due,
             "message": text, "missing": sorted(missing), "benchmark": BENCHMARK,
@@ -804,7 +806,7 @@ def for_tradelog(rows, basket, trusts, missing, tracked, div, nse, cfg, due, tex
                        "fill": [{"month": m, "stocks": [{"symbol": r["symbol"], "below": clean(r["accumulate_below"]), "close": clean(r["close"]),
                                                          "now": r["signal"] in BUY}
                                                         for r in st], "trusts": tr} for m, st, tr in months_to_fill(rows, basket, trusts, cfg)]},
-            "track": track(tracked, rows, div, nse, cfg)}
+            "track": track(tracked, rows, div, nse, cfg, ranges)}
 
 
 def message_due(rows, state, day, today):
@@ -924,7 +926,7 @@ def main():
     if (date.today() - date.fromisoformat(a.date)).days <= 7:        # an old date rerun by hand must not replace today's list
         state["plans"] = plans
         state["tracked"] = sorted(set(state.get("tracked", [])) | {r["symbol"] for r in rows if r["signal"] in BUY})
-        out = for_tradelog(rows, basket, trusts, missing, state["tracked"], stats["div"], stats["nse"], cfg, due, text, stats["market"])
+        out = for_tradelog(rows, basket, trusts, missing, state["tracked"], stats["div"], stats["nse"], cfg, due, text, stats["market"], D.day_range(a.date))
         tmp = state_file.with_name("recommendation.tmp")
         tmp.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
         tmp.replace(state_file.with_name("recommendation.json"))     # tradelog may read at any moment: never half a file

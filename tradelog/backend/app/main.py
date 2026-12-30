@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from . import scheduler, telegram_bot
 from .config import settings
 from .db import Base, SessionLocal, engine, ensure_columns
-from .routes import auth_kite, dividend, ipo, journal, meta, paper
+from .routes import auth_kite, dividend, holidays, ipo, journal, meta, paper
 from .seed import seed
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -38,6 +38,7 @@ app.include_router(meta.router, prefix="/api")
 app.include_router(paper.router, prefix="/api")
 app.include_router(ipo.router, prefix="/api")
 app.include_router(dividend.router, prefix="/api")
+app.include_router(holidays.router, prefix="/api")
 
 
 @app.get("/api/health")

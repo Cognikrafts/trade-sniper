@@ -48,6 +48,8 @@ def sync_kite(db: Session) -> dict:
     today = now_ist().date()
     try:
         orders = kite.orders() or []
+        # The dividend buyer's purchases are long-term holdings: their own account keeps them out of the trading results.
+        invest = {str(o["order_id"]) for o in orders if (o.get("tag") or "").startswith("DIVBUY")}
         for o in orders:
             db.merge(Order(
                 order_id=str(o["order_id"]), exchange_order_id=o.get("exchange_order_id"),
@@ -71,7 +73,7 @@ def sync_kite(db: Session) -> dict:
                 price=float(t["average_price"]),
                 fill_time=parse_dt(t.get("fill_timestamp") or t.get("exchange_timestamp")
                                    or t.get("order_timestamp")) or now_ist(),
-                source="kite", account="live", raw=_raw(t)))
+                source="kite", account="invest" if str(t.get("order_id")) in invest else "live", raw=_raw(t)))
         counts["fills"] = len(trades)
 
         positions = (kite.positions() or {}).get("net", [])

@@ -8,6 +8,8 @@
   ipo_watch       every 5 min 14:00-15:55: IPOs that close today, once the 14:15 IPO refresh is in
   ipo_results     every 15 min 08:00-15:45: listing prices for the IPO tab
   dividend_watch  every 5 min 07:00-15:55: the dividend message when one is due, and results for the Dividends tab
+  accumulate      every 5 min 09:45-14:30: the dividend buyer (practice unless ACCUMULATE_LIVE=true)
+  accumulate_end  every 5 min 15:20-15:35: record what it bought, cancel the rest, one message at 15:35
   paper_day_end   15:40: sync paper fills, close the day, ledger + outcomes
   eod             15:45: Kite sync, reports (weekly on Friday), then the day-done marker for the VM
   late            20:00: Kite safety sync
@@ -188,6 +190,36 @@ def dividend_watch():
         log.warning("dividend_watch failed: %s", e)
 
 
+def accumulate():
+    from . import accumulator
+    try:
+        with SessionLocal() as db:
+            accumulator.tick(db, now_ist())
+    except Exception as e:
+        log.error("dividend buyer failed: %s", e)
+    try:
+        with SessionLocal() as db:
+            accumulator.cash_alert(db, now_ist(), telegram_bot.send)
+    except Exception as e:
+        log.error("dividend buyer: cash check failed: %s", e)
+
+
+def accumulate_end():
+    from . import accumulator
+    now = now_ist()
+    try:
+        with SessionLocal() as db:
+            accumulator.settle_today(db, now)
+    except Exception as e:
+        log.error("dividend buyer: today's orders not settled: %s", e)
+    if (now.hour, now.minute) >= (15, 35):
+        try:
+            with SessionLocal() as db:
+                accumulator.day_message(db, now, telegram_bot.send)
+        except Exception as e:
+            log.error("dividend buyer message failed: %s", e)
+
+
 def _dividend_text(dt, data) -> str:
     try:
         with SessionLocal() as db:
@@ -291,6 +323,8 @@ def start():
         add(ipo_watch, CronTrigger(day_of_week=wd, hour="14-15", minute="*/5"), id="ipo_watch")
         add(dividend_watch, CronTrigger(day_of_week=wd, hour="7-15", minute="*/5"), id="dividend_watch",
             max_instances=1, coalesce=True)
+        add(accumulate, CronTrigger(day_of_week=wd, hour="9-14", minute="*/5"), id="accumulate", max_instances=1, coalesce=True)
+        add(accumulate_end, CronTrigger(day_of_week=wd, hour=15, minute="20-35/5"), id="accumulate_end", max_instances=1, coalesce=True)
         add(ipo_results, CronTrigger(day_of_week=wd, hour="8-15", minute="*/15"), id="ipo_results")
     _sched.start()
 

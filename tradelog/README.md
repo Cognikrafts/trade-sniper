@@ -320,6 +320,53 @@ day and close the stock joined at, and the day and reason it left. It is followe
 stay. *Track record* compares the shortlist with the other picks (those not on the shortlist when they were sent) and the Nifty, and can show the shortlist only.
 The groups start on different days, so compare *Against Nifty*. A stock sent first and shortlisted later counts in both.
 
+## Holidays tab
+
+NSE's holidays, whether the market is open now (also in the top bar of every page) and the next session. It reads the yearly files the pipeline uses,
+`reference/holidays/NSE_holidays_<year>.csv`; add next year's file when NSE publishes it, or the tab says it is missing. API (needs the app login):
+`GET /api/holidays?year=2027` for the list, `GET /api/holidays/status` for the market state. Other exchanges and special timings are not covered.
+
+## Dividend buyer
+
+Buys a little every trading day from the two dividend buy lists and never sells. Rules and amounts: `backend/app/accumulate.yaml`; code: `accumulator.py`.
+**Practice is the default.** Nothing is sent; each order is checked the next morning against that day's real low and high.
+
+- **Money.** You add any amount at any time: `/addmoney 15000` on Telegram or *Add money* in the Dividends tab. It must be free in Kite and not added before, and needs
+  real orders on and the day's Kite login. It does not move money: put it in Kite first. A minus amount takes money out again; `/addmoney` alone shows how much can be added.
+- **Daily amount.** 30% of what you add (`dip_share_pct`) goes to the dip fund. The rest waits and reaches the pot in equal parts: *waiting money ÷ trading days left in
+  the month*, holidays left out, worked out again every day. With fewer than 5 trading days left (`spread_min_days`) it is spread to the end of the next month.
+  Unspent pot money carries over. `monthly_budget` is only your plan: a reminder in the first message of a month without money, and the pretend money in practice.
+- **Dip fund.** Only spent on a stock that reached part 2 or 3 of its price plan (a third of the fund, at most ₹9,000 an order, once per part, one order a day).
+  So savings of several months go into a fall over a few stocks. It does not wait for a 52-week low. Above 6 months' worth moves to the pot.
+- **`max_month`**: pot and dip fund together buy at most ₹25,000 in a calendar month, whatever was added. The last order is made smaller to fit; the rest waits for the next month.
+- **Money history** (Dividends tab): every amount added, taken out and spent with what was left after it, and a total per month. Added − spent − charges = left, and
+  left = waiting money + pot + dip fund. `/buyer` shows the totals. Dividends are not in it: they go to your bank account, not to Kite.
+- **Kite balance.** *Free in Kite* in the Dividends tab, `/buyer` and the 15:35 message. It is read when the tab opens and every 5 minutes in the buying window, also in
+  practice, and needs the day's Kite login; without one the last known amount is shown with its time. It warns when Kite holds less than the money
+  you added here. It is never added by itself: that cash may be meant for other trades.
+- **Money returned to your bank.** Zerodha pays unused money back around the first Friday of January, April, July and October (monthly after 30 days without a trade, or if you
+  chose that). Telegram then says how much is missing, once a day until it fits: put exactly that amount back in Kite, without `/addmoney`, or lower the plan with
+  `/addmoney -AMOUNT`. Kite's API does not say why money left, so another trade that used the cash gives the same message.
+- **Which stock.** Up to 8 from the ACCUMULATE and STRONG lists: priority 60+, at most 2 per industry, at or under part 1's price. Shortlist core gets a double
+  share, reserve 1.5, others 1. It buys the one furthest below its share. If the pot is too small for that one it saves up, it does not take a cheaper one.
+- **Order.** 09:45, one a day and one more from the dip fund, at least ₹1,000 and at most ₹3,000 (₹9,000 from the dip fund). CNC limit order, at most 0.5% over the previous close and never
+  above the part price. What is not filled by 15:20 is cancelled and the money stays in the pot.
+- **It does not buy** when paused, when the list is not from the previous trading day, without a Kite login, with too little free cash, or over a limit.
+  Telegram says why.
+- **Never twice.** The order is saved before it is sent and carries a tag (`DIVBUY<id>`). After an unclear answer (timeout) it is looked up in Kite, and
+  nothing more is bought until it is clear. If that fails, the message asks you to look in Kite and send `/resolve ID bought QTY PRICE` or `/resolve ID none`.
+- **Tracking** (Dividends tab, *My dividend purchases*): real purchases only. Per stock: shares, average price, dividends since you bought, and the yearly yield on
+  the price you paid (a normal year's dividend, the pipeline's careful estimate, on the shares you own). Splits and bonuses are counted. Dividends are counted
+  from the ex-date, before tax; the money reaches your bank some weeks later. Practice results are only in Telegram.
+- **Telegram:** `/buyer`, `/pause`, `/resume`. One message at 15:35, only on days with something to say. With real orders also last month's total and charges.
+- **Journal:** these purchases get the account *Dividend buyer* and stay out of the trading results. If you sell such shares yourself, the sale shows
+  as *UNMATCHED*, and the buyer still counts them, and their dividends, as owned.
+
+**Real orders.** Try practice for about a month first. Then, in this order: add the VM's fixed IP (`terraform output static_ip`) to your Kite developer account,
+which API orders need; put the money in; set `ACCUMULATE_LIVE=true` in `tradelog.env`. Real money and orders start from zero, the practice record is kept apart.
+Kite has one cash balance: other trades in the same account can use up the buyer's money, and then it stops and says so. `PAPER_ONLY` belongs to paper
+trading and does not matter here.
+
 ## Running it on a cloud VM
 
 tradelog now runs on a single Google Cloud VM together with the watchlist pipeline and OpenAlgo (paper trading). The VM is on only on NSE trading days (starts 06:45 IST, powers off after the day's ledger). The Terraform and VM setup live in the repo root: see [../deploy/terraform/README.md](../deploy/terraform/README.md).

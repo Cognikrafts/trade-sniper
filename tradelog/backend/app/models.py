@@ -388,3 +388,47 @@ class DividendShortlist(Base):
     payments: Mapped[Any] = mapped_column(JSON, nullable=True)
     bench_last: Mapped[float | None] = mapped_column(Float)
     check: Mapped[str | None] = mapped_column(String(160))
+
+
+class AccumCash(Base):
+    """Dividend buyer: money added to one of its two pots, or moved between them. What orders used is worked out from accum_orders."""
+    __tablename__ = "accum_cash"
+    __table_args__ = (UniqueConstraint("mode", "day", "kind", "pot"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    mode: Mapped[str] = mapped_column(String(8))                        # practice / live
+    day: Mapped[date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(8))                        # add1, add2 ... (by the owner) / daily / move
+    pot: Mapped[str] = mapped_column(String(8))                         # daily (the pot) / wait / dip
+    amount: Mapped[float] = mapped_column(Float)
+
+
+class AccumOrder(Base):
+    """Dividend buyer: one buy order, saved before it is sent. At most one per day and pot."""
+    __tablename__ = "accum_orders"
+    __table_args__ = (UniqueConstraint("mode", "day", "pot"),)
+    id: Mapped[int] = mapped_column(primary_key=True)                   # also in the Kite order tag
+    mode: Mapped[str] = mapped_column(String(8))
+    day: Mapped[date] = mapped_column(Date)
+    pot: Mapped[str] = mapped_column(String(8))
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    industry: Mapped[str | None] = mapped_column(String(80))
+    part: Mapped[int] = mapped_column(Integer)                          # part of the stock's price plan
+    plan_start: Mapped[str] = mapped_column(String(10))
+    close: Mapped[float] = mapped_column(Float)                         # the previous close it was priced from
+    qty: Mapped[int] = mapped_column(Integer)
+    limit_price: Mapped[float] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(10))                     # NEW / UNCLEAR / OPEN / FILLED / CANCELLED / REJECTED
+    order_id: Mapped[str | None] = mapped_column(String(40))
+    filled_qty: Mapped[int] = mapped_column(Integer)
+    avg_price: Mapped[float | None] = mapped_column(Float)
+    charges: Mapped[float | None] = mapped_column(Float)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    settled_on: Mapped[date | None] = mapped_column(Date)
+
+
+class AccumState(Base):
+    """Dividend buyer: paused, today's reason for not buying, what was already told."""
+    __tablename__ = "accum_state"
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON, nullable=True)

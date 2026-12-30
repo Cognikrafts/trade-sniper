@@ -43,6 +43,7 @@ label > input, label > select, label > textarea { margin-top: 4px; color: var(--
   border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
 .bottomnav a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; height: var(--nav-h);
   text-decoration: none; color: var(--muted); font-size: .7rem; gap: 2px; }
+.bottomnav a span:last-child { font-size: clamp(.5rem, 2.35vw, .7rem); }
 .bottomnav a.active { color: var(--accent); font-weight: 600; } .bottomnav .ico { font-size: 1.25rem; }
 @media (min-width: 900px) {
   .topnav { display: flex; } .bottomnav { display: none; } .shell { padding-bottom: 0; }
