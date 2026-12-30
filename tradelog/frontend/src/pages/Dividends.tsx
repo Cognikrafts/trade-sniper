@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
+import Accumulation from "../components/Accumulation";
 import { api, fmtDT, inr, num, pnlClass } from "../api";
 
 type Plan = { start: string; asof: string; prices: number[]; reached: (string | null)[]; stopped?: string };
@@ -328,6 +329,7 @@ export default function Dividends() {
       {err && <div className="error">{err}</div>}
       {data?.market && <div className={data.market.falling ? "error" : "ok"}>{data.market.text}</div>}
       {data && data.picks.length > 0 && <Shortlist picks={data.picks} stays={data.shortlist} />}
+      <Accumulation />
       {data && <Tracked data={data} />}
       {data && (
         <div className="card">

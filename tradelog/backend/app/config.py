@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     paper_max_entries_day: int = 3       # new entries per session (pending plans are tried best score_R first)
     paper_weekly_dd_pct: float = 4.0     # this week's closed + open P&L at or below -this % -> no entries till Monday
 
+    # Dividend buyer (accumulator.py, accumulate.yaml). False = practice: orders are only simulated, nothing goes to Kite.
+    accumulate_live: bool = False
+
     # Files shared with the pipeline and the VM
     watchlist_dir: str = ""              # watchlist market_data root (read-only): <date>/trade_plan.csv, reference/
     ledger_dir: str = "./ledger"         # daily ledger folders + paper_outcomes.csv

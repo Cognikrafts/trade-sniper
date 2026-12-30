@@ -55,6 +55,10 @@ HELP = (
     "/external – external calls: format and files\n"
     "/approve N · /reject N – decide on external file N\n"
     "Send a CSV (symbol, close, entry, max_buy, sl, t1, t2) to add external calls\n"
+    "\n<b>Dividend buyer</b>\n"
+    "/buyer – money, holdings and today's state\n"
+    "/pause · /resume – stop or restart its buying\n"
+    "/addmoney 5000 – add free Kite cash for its buying\n"
     "/help – this message"
 )
 
@@ -227,6 +231,13 @@ def handle_text(text: str) -> str:
                 return f"Use {cmd} &lt;file number&gt;, e.g. {cmd} 3"
             msg = external_calls.decide(db, int(parts[1].lstrip("#")), cmd == "/approve")
             return msg
+        if cmd in ("/buyer", "/pause", "/resume", "/resolve", "/addmoney"):
+            from . import accumulator as ac
+            now = now_ist()
+            if cmd == "/addmoney":
+                return ac.add_money_text(db, text.split()[1:], now)
+            return (ac.status_message(db, now) if cmd == "/buyer" else ac.resolve(db, text.split()[1:], now) if cmd == "/resolve"
+                    else ac.pause(db, cmd == "/pause", now))
         token = extract_request_token(text)
         if token:
             try:
